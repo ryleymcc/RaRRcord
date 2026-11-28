@@ -702,3 +702,34 @@ test(
     }
   },
 );
+
+test(
+  "shares each visible person's heartbeat round trip as latency",
+  { timeout: 30_000 },
+  async () => {
+    const fixture = await createFixture({
+      users: ["alice", "bob"],
+      heartbeatMs: 1000,
+    });
+    const alice = new SocketClient(
+      fixture.base,
+      fixture.cookieJar.get("alice"),
+    );
+    const bob = new SocketClient(fixture.base, fixture.cookieJar.get("bob"));
+    try {
+      await Promise.all([alice.connect(), bob.connect()]);
+      const event = await bob.next("latency.updated", (event) =>
+        ["local:alice", "local:bob"].every((id) =>
+          event.payload.people.some((person) => person.id === id),
+        ),
+      );
+      for (const person of event.payload.people) {
+        assert.ok(Number.isInteger(person.ms) && person.ms >= 0, person);
+      }
+    } finally {
+      alice.close();
+      bob.close();
+      await fixture.close();
+    }
+  },
+);

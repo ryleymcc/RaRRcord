@@ -38,6 +38,8 @@ export type Preferences = {
   suppression?:"strong"|"standard"|"browser"|"off"; voiceGate?:boolean;
   // Send call media only through the TURN relay, so other people never see this device's IP address.
   hideIp?:boolean;
+  // Show each person's connection ping next to their name. Unset means shown.
+  showPing?:boolean;
   // Lines spoken on this device when a particular person joins your voice room.
   joinAnnouncements?:{user:string;text:string}[];
 };
