@@ -506,6 +506,7 @@ kbd{font:600 .78rem var(--font-body);padding:1px 6px;border:1px solid var(--edge
 .attachment-image{padding:0;border:0;background:none;border-radius:var(--r);overflow:hidden;cursor:zoom-in;max-width:100%}
 .attachment-image:hover{background:none}
 .attachment-image img{display:block}
+.attachment-video{display:block;width:100%;min-width:0;max-height:290px;border-radius:var(--r);background:#000}
 .attachment-file{display:flex;align-items:center;gap:10px;padding:10px 12px;background:var(--sunken);border:1px solid var(--edge);border-radius:var(--r);color:var(--text);text-decoration:none;max-width:100%}
 .attachment-file span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0;flex:1}
 .attachment-file svg{flex:none;color:var(--accent)}

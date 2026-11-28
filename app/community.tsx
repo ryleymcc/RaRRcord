@@ -8,6 +8,7 @@ import { useMedia } from "./use-media";
 import QuickSwitcher from "./quick-switcher";
 import ModerateMember, { timeLeft } from "./moderate-member";
 import { isImage, typingText, uploadWithProgress } from "./upload";
+import { videoContentType } from "../lib/video-attachments";
 import { cleanAnnouncements, joinAnnouncement, playChatPing, playVoiceCue, prepareChatPing, speakAnnouncement } from "./voice-sounds";
 import { canBoost, route, setGain, type Route, loadScreenPreview, loadVolumes, maxVolume, saveScreenPreview, setVolume, streamVolumeKey } from "./user-volume";
 import { accountPreferences, loadMediaDevices, saveMediaDevices, type MediaDevicePreferences } from "./media-device-preferences";
@@ -1324,9 +1325,13 @@ function Attachment({message:m}:{message:Message}){
   const [failed,setFailed]=useState(false);
   const [open,setOpen]=useState(false);
   const image=!failed&&isImage(m.filename??"");
+  const video=!failed&&videoContentType(m.filename??"");
   return <div className="attachment">
     {image?<button type="button" className="attachment-image" aria-label={"Open "+m.filename} onClick={()=>setOpen(true)}><img loading="lazy" src={url} alt={m.filename} onError={()=>setFailed(true)}/></button>:
-      <a className="attachment-file" href={url+"&download=1"}><FileText size={22}/><span>{m.filename??"Attachment"}</span><Download size={16}/></a>}
+      <>
+        {video&&<video className="attachment-video" src={url+"&play=1"} controls playsInline preload="metadata" aria-label={m.filename} onError={()=>setFailed(true)}/>}
+        <a className="attachment-file" href={url+"&download=1"}><FileText size={22}/><span>{m.filename??"Attachment"}</span><Download size={16}/></a>
+      </>}
     {open&&<Modal title={m.filename??"Image"} className="lightbox" onClose={()=>setOpen(false)}>
       <img src={url} alt={m.filename}/>
       <a className="primary" href={url+"&download=1"}><Download size={16}/>Download</a>
