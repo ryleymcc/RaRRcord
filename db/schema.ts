@@ -51,6 +51,10 @@ export const settings = table("settings", { key:text().primaryKey(), value:text(
 export const rate = table("rate", { uid:text().notNull(), bucket:text().notNull(), minute:integer().notNull(), hits:integer().notNull() }, t=>[uniqueIndex("rate_bucket").on(t.uid,t.bucket)]);
 export const blocks = table("blocks", { uid:text().notNull(), blocked:text().notNull() }, t=>[primaryKey({columns:[t.uid,t.blocked]})]);
 
+// The music bot's shared queue for one voice room; see worker/music.ts.
+export const music = table("music", { channel:text().primaryKey(), queue:text().notNull().default("[]"),
+  started:integer().notNull().default(0), paused:integer(), version:integer().notNull().default(0) });
+
 export const stagedAttachments = table("staged_attachments", {
   key:text().primaryKey().notNull(), uid:text().notNull(), channel:text().notNull(),
   filename:text().notNull(), expires:integer().notNull(),
