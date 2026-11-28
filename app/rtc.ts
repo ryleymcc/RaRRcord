@@ -5,6 +5,7 @@ import { displayMediaOptions, encoderFrameRate, governFrameRate, previewTrack, p
 export type Participant={uid:string;peer:string;name:string;cam:number;screen:number};
 type Medium="voice"|"cam"|"screen";
 type Wire={type:"description";value:RTCSessionDescriptionInit}|{type:"ice";value:RTCIceCandidateInit}|{type:"candidates";values:RTCIceCandidateInit[]}|{type:"subscribe";medium:Medium;active:boolean}|{type:"tracks";labels:Record<string,Medium>}|{type:"speaking";active:boolean};
+export type VoiceTransport=(path:"voice"|"signal",input:object)=>Promise<unknown>;
 export type Signal={id:number;sender:string;data:string};
 export type Feed={key:string;peer:string;kind:Medium;stream:MediaStream};
 type Link={
@@ -12,7 +13,7 @@ type Link={
   outgoing:Promise<void>; localCandidates:RTCIceCandidateInit[]|null; trickle:RTCIceCandidateInit[]; trickleTimer?:number;
   candidates:RTCIceCandidateInit[]; senders:Map<Medium,RTCRtpSender[]>; wanted:Set<Medium>;
   watching:Set<Medium>; declined:Set<Medium>; incoming:Map<string,MediaStream>; labels:Record<string,Medium>;
-  speaking:boolean; previous:Map<string,Record<string,number>>; retry:number;
+  speaking:boolean; previous:Map<string,Record<string,number>>; retry:number; negotiationInterrupted?:boolean;
 };
 export type Metrics={peer:string; stream?:string; name:string; connection:string; ice:string; gathering:string; direction:string; codec?:string; resolution?:string; fps?:number; bitrate?:number; targetBitrate?:number; rtt?:number; loss?:number; jitter?:number; dropped?:number; encoded?:number; decoded?:number; encodeMs?:number; decodeMs?:number; captureFps?:number; encoder?:string; decoder?:string; available?:number; limited?:string; route?:string};
 
@@ -59,7 +60,7 @@ export class Call {
   private encodeTotals=new Map<string,{time:number;frames:number}>();
   // A low-rate copy of your own screen for the self preview (see previewTrack).
   screenPreview?:MediaStream;
-  constructor(channel:string,public prefs:Preferences,private screenBitrateLimit:number,public ice:RTCIceServer[],private changed:()=>void,private error:(message:string)=>void) {
+  constructor(channel:string,public prefs:Preferences,private screenBitrateLimit:number,public ice:RTCIceServer[],private changed:()=>void,private error:(message:string)=>void,private transport:VoiceTransport=request) {
     this.channel=channel;
     window.addEventListener("keydown",this.keydown);
     window.addEventListener("keyup",this.keyup);
@@ -82,7 +83,9 @@ export class Call {
   private send(target:string,data:Wire) {
     if(this.closed) return Promise.resolve();
     if(data.type==="description"||data.type==="candidates"||data.type==="subscribe")this.hurry();
-    return request("signal",{channel:this.channel,peer:this.peer,target,data}).then(()=>{},e=>{
+    return this.transport("signal",{channel:this.channel,peer:this.peer,target,data}).then(()=>{},e=>{
+      const link=this.links.get(target);
+      if(link)link.negotiationInterrupted=true;
       if (data.type==="description") this.error(e.message);
     });
   }
@@ -115,7 +118,8 @@ export class Call {
     }
     if(signals.length)this.hurry();
     for(const event of signals) {
-      this.signal=Math.max(this.signal,event.id);
+      if(event.id<=this.signal)continue;
+      this.signal=event.id;
       const link=this.links.get(event.sender);
       if(!link)continue;
       try {await this.receive(link,JSON.parse(event.data) as Wire);}
@@ -480,7 +484,23 @@ export class Call {
     for(const link of this.links.values())this.applyEncoding(link);
     this.changed();
   }
-  private announce(){return request("voice",{action:"media",channel:this.channel,peer:this.peer,cam:this.local.has("cam"),screen:this.local.has("screen")}).catch(e=>this.error(e.message));}
+  private announce(){return this.transport("voice",{action:"media",channel:this.channel,peer:this.peer,cam:this.local.has("cam"),screen:this.local.has("screen")}).catch(e=>this.error(e.message));}
+  signallingRestored(){
+    for(const link of this.links.values()){
+      if(!link.negotiationInterrupted && link.pc.iceConnectionState!=="failed")continue;
+      link.negotiationInterrupted=false;
+      link.outgoing=link.outgoing.then(async()=>{
+        if(this.closed||link.pc.signalingState==="closed")return;
+        if(link.pc.signalingState==="have-local-offer")await link.pc.setLocalDescription({type:"rollback"});
+        link.pc.restartIce();
+        for(const medium of ["voice","cam","screen"] as const)this.publish(link,medium);
+      }).catch(()=>this.error("A peer could not restart signalling."));
+    }
+  }
+  async recover(){
+    await this.transport("voice",{action:"join",channel:this.channel,peer:this.peer});
+    if(!this.closed)await this.announce();
+  }
   private releaseVoice(){
     if(!this.voice)return;
     this.voice.processor.close();
@@ -514,6 +534,8 @@ export class Call {
     const result:Metrics[]=[];
     for(const link of this.links.values()){
       const stats=await link.pc.getStats();
+      // Stats fields vary by browser and report type and are not exposed on lib.dom RTCStats.
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
       const rows:Record<string,any>[]=[];
       stats.forEach(s=>rows.push(s));
       const transport=rows.find(s=>s.type==="transport");
@@ -566,7 +588,7 @@ export class Call {
     for(const stream of this.local.values())stream.getTracks().forEach(track=>track.stop());
     for(const link of this.links.values())link.pc.close();
     this.links.clear();this.local.clear();
-    void request("voice",{action:"leave",channel:this.channel,peer:this.peer}).catch(()=>{});
+    void this.transport("voice",{action:"leave",channel:this.channel,peer:this.peer}).catch(()=>{});
   }
 }
 
@@ -574,7 +596,9 @@ export class VoiceSession {
   call:Call|null=null;
   private target:{channel:string}|null=null;
   private joining=Promise.resolve();
-  constructor(private changed:(call:Call|null)=>void,private updated:()=>void,private error:(message:string)=>void){}
+  constructor(private changed:(call:Call|null)=>void,private updated:()=>void,private error:(message:string)=>void,private transport:VoiceTransport=request){}
+
+  setTransport(transport:VoiceTransport){this.transport=transport;}
 
   private onBusy?:()=>void;
   /** Sets what runs when a call starts negotiating media, so the page can poll at once. */
@@ -594,10 +618,10 @@ export class VoiceSession {
         if(prefs.hideIp && !(await ice).relay)throw new Error("Hide my IP needs a TURN relay, and this server has none. Ask an admin to set one up, or turn the setting off in User settings.");
         if(this.target!==target)return;
         this.closeCall();
-        call=new Call(channel,prefs,limit,[],this.updated,this.error);
+        call=new Call(channel,prefs,limit,[],this.updated,this.error,this.transport);
         // ICE servers were usually fetched when the app loaded, so this is one round trip: the join itself.
         // The microphone opens only once the room accepts you, so a refused or superseded join never turns it on.
-        const [servers]=await Promise.all([ice,request("voice",{action:"join",channel,peer:call.peer})]);
+        const [servers]=await Promise.all([ice,this.transport("voice",{action:"join",channel,peer:call.peer})]);
         if(this.target!==target){call.close();return;}
         call.ice=servers.servers;
         const live=call;

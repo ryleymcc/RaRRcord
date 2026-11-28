@@ -28,7 +28,7 @@ export function serverBackground(server:Pick<Server,"id"|"background"|"backgroun
   if(gradient)layers.push(gradient);
   return layers.join(",")+" "+(colour??"var(--base)");
 }
-export type Message = {id:number; uid:string; name:string; username:string; has_avatar:boolean; body:string; created:number; edited?:number; deleted:number; pinned:number; reply?:number; replyPreview?:ReplyPreview|null; attachment?:string; filename?:string; reactions?:string; my_reactions?:string};
+export type Message = {client_message_id?:string|null; id:number; uid:string; name:string; username:string; has_avatar:boolean; body:string; created:number; edited?:number; deleted:number; pinned:number; reply?:number; replyPreview?:ReplyPreview|null; attachment?:string; filename?:string; reactions?:string; my_reactions?:string};
 export type ReplyPreview = Pick<Message,"uid"|"name"|"username"|"has_avatar"|"body"|"filename">;
 export type Preferences = {
   input:string; output:string; camera:string; sensitivity:number; noise:boolean; echo:boolean; gain:boolean;
@@ -43,11 +43,17 @@ export type Preferences = {
 };
 export const defaults:Preferences={input:"",output:"",camera:"",sensitivity:3,noise:true,echo:true,gain:true,ptt:false,key:"Space",screenQuality:"smooth",resolution:"1080x60",bitrate:8000,codec:"auto",mode:"motion",notifications:false,compact:false,voiceSounds:true,pingSounds:true};
 export const qualities=["480x30","720x30","720x60","1080x30","1080x60","1080x120","1080x144","1440x30","1440x60","1440x144","2160x30","2160x60"];
+export class RequestError extends Error {
+  constructor(message:string,readonly status:number){super(message);}
+}
 export async function request<T>(path:string, input?:object | FormData):Promise<T> {
   const response=await fetch("/api/ra/"+path, input===undefined ? {cache:"no-store"} : {
     method:"POST",headers:input instanceof FormData?undefined:{"content-type":"application/json"},body:input instanceof FormData?input:JSON.stringify(input),
   });
   const data=await response.json().catch(()=>({error:"Sites did not return an application response. Check your ChatGPT sign-in."})) as T & {error?:string};
-  if (!response.ok || data?.error) throw new Error(data?.error || "Request failed.");
+  if (!response.ok || data?.error) throw new RequestError(data?.error || "Request failed.",response.status);
+  if (path==="session" && data && typeof data==="object" && response.headers.get("x-rarrcord-realtime")==="1") {
+    Object.assign(data,{realtime:true});
+  }
   return data;
 }

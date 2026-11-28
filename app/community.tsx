@@ -14,16 +14,19 @@ import { canBoost, route, setGain, type Route, loadScreenPreview, loadVolumes, m
 import { accountPreferences, loadMediaDevices, saveMediaDevices, type MediaDevicePreferences } from "./media-device-preferences";
 import { microphoneConstraints, preloadVoice, processVoice, suppressionMode, suppressionModes, type VoiceProcessor } from "./noise-suppression";
 import { VoiceSession, codecs, iceServers, type Call, type Feed, type Metrics, type Participant, type Signal } from "./rtc";
-import { request, defaults, qualities, appLogoUrl, serverPictureUrl, serverBackground, type Channel, type DirectMessage, type Message, type Person, type Preferences, type ReplyPreview, type Server } from "./ra-client";
+import { request, RequestError, defaults, qualities, appLogoUrl, serverPictureUrl, serverBackground, type Channel, type DirectMessage, type Message, type Person, type Preferences, type ReplyPreview, type Server } from "./ra-client";
 import { everyoneMention, inlineMarkdown, mentionAppliesTo, mentionAtCursor, mentionsUser, splitMentions } from "../lib/chat-mentions";
 import { messageLink, messageLinkPath, parseMessageLink, parseMessageQuery, splitMessageLinks, type MessageLinkTarget } from "../lib/message-links";
 import Admin from "./ra-admin";
 import { DiagnosticCharts, WebRtcInternals } from "./diagnostic-charts";
 import { diagnosticSample, type DiagnosticSample } from "./diagnostic-data";
 import EmojiPicker from "./emoji-picker";
+import { RealtimeClient, type ConnectionStatus } from "./realtime";
+import type { ClientPayloads, Metrics as SocketMetrics, ServerEvent } from "../lib/realtime-protocol";
 
 type Workspace={servers:Server[]; channels:Channel[]; logo?:string|null; people:Person[]; settings:{key:string;value:string}[];prefs:Partial<Preferences>;moderates?:string[];timeouts?:{server:string;uid:string;timeout:number}[]};
-type Auth={user:Person|null;active:boolean;ownerConfigured?:boolean};
+type Auth={user:Person|null;active:boolean;ownerConfigured?:boolean;realtime?:boolean};
+type PendingMessage=Message&{channel:string;failed?:boolean};
 type MentionPerson=Pick<Person,"id"|"name"|"username"|"avatar">;
 const everyoneSuggestion:MentionPerson={id:"",name:"Everyone",username:everyoneMention};
 type History={messages:Message[];cursor:number};
@@ -260,11 +263,13 @@ function StageTile({name,uid,avatar=false,speaking=false,screen=false,live=false
     </div>
   </div>;
 }
-function Diagnostics({call,latency,errors}:{call:Call|null;latency:number|null;errors:{time:number;text:string}[]}){
+function Diagnostics({call,latency,errors,socket}:{call:Call|null;latency:number|null;errors:{time:number;text:string}[];socket?:RealtimeClient}){
   const [telemetry,setTelemetry]=useState<{call:Call;records:Metrics[];samples:DiagnosticSample[]}>();
   const records=telemetry?.call===call?telemetry.records:[];
   const samples=telemetry?.call===call?telemetry.samples:[];
   const [probe,setProbe]=useState("Unchecked");
+  const [socketMetrics,setSocketMetrics]=useState<SocketMetrics>();
+  const [socketLatency,setSocketLatency]=useState<number>();
   const [devices,setDevices]=useState<MediaDeviceInfo[]>([]);
   useEffect(()=>{
     void navigator.mediaDevices?.enumerateDevices().then(setDevices).catch(()=>{});
@@ -285,19 +290,23 @@ function Diagnostics({call,latency,errors}:{call:Call|null;latency:number|null;e
     void sample();
     return ()=>{live=false;clearTimeout(timer);};
   },[call]);
-  function testSocket(){
+  async function testSocket(){
+    if(!socket)return;
     setProbe("Testing");
-    const protocol=location.protocol==="https:"?"wss:":"ws:";
-    const socket=new WebSocket(protocol+"//"+location.host+"/api/ra/transport");
-    const timer=setTimeout(()=>{socket.close();setProbe("No upgrade response");},4000);
-    socket.onmessage=()=>{clearTimeout(timer);setProbe("Authenticated upgrade succeeded");};
-    socket.onerror=()=>{clearTimeout(timer);setProbe("Authenticated upgrade failed");};
-    socket.onclose=()=>clearTimeout(timer);
+    const began=performance.now();
+    try{
+      const event=await socket.request("connection.ping",{});
+      if(event.type!=="connection.pong")return;
+      setSocketMetrics(event.payload.metrics);
+      setSocketLatency(performance.now()-began);
+      setProbe("Connected");
+    }catch{setProbe("Disconnected");}
   }
   const value=(n:number|undefined,unit="")=>n===undefined?"Unavailable":n.toLocaleString(undefined,{maximumFractionDigits:1})+unit;
   const capture=call?.local.get("screen")?.getVideoTracks()[0]?.getSettings();
   return <div className="diagnostics">
-    <div className="metric-summary"><span>Transport <b>HTTPS polling</b></span><span>Signaling round trip <b>{value(latency??undefined," ms")}</b></span><span>WebSocket <b>{probe}</b></span><button onClick={testSocket}>Test upgrade</button></div>
+    <div className="metric-summary"><span>Transport <b>{socket?"WebSocket":"HTTPS polling"}</b></span><span>Signaling round trip <b>{value(socket?socketLatency:latency??undefined," ms")}</b></span>{socket&&<><span>WebSocket <b>{probe}</b></span><button onClick={testSocket}>Check connection</button></>}</div>
+    {socketMetrics&&<div className="metric-summary"><span>Connections <b>{socketMetrics.connections}</b></span><span>Subscriptions <b>{socketMetrics.subscriptions}</b></span><span>Server event loop P95 <b>{value(socketMetrics.eventLoopP95Ms," ms")}</b></span><span>Last message dispatch <b>{value(socketMetrics.deliveryMs," ms")}</b></span></div>}
     <WebRtcInternals/>
     <p>Screen capture {typeof navigator.mediaDevices?.getDisplayMedia==="function"?"available":"unavailable"} · Microphone {devices.some(d=>d.kind==="audioinput")?"detected":"unavailable"} · Camera {devices.some(d=>d.kind==="videoinput")?"detected":"unavailable"}</p>
     <p>Local codecs {typeof RTCRtpSender==="undefined"?"Unavailable":codecs().join(", ")||"Unavailable"}</p>
@@ -460,10 +469,25 @@ function UserSettings({person,prefs,limit,save,report,signOut,localAuth}:{localA
 }
 export default function Community({localAuth=false}:{localAuth?:boolean}={}){
   const [auth,setAuth]=useState<Auth|null>(null);
-  const [space,setSpace]=useState<Workspace|null>(null);
+  const [workspace,setSpace]=useState<Workspace|null>(null);
+  const [presence,setPresence]=useState<Map<string,string>>();
+  const [activity,setActivity]=useState<Map<string,number>>();
+  const space=useMemo(()=>workspace&&({
+    ...workspace,
+    people:presence?workspace.people.map(person=>({...person,status:presence.get(person.id)??"offline"})):workspace.people,
+    channels:activity?workspace.channels.map(item=>({...item,unread:activity.get(item.id)??0})):workspace.channels,
+  }),[workspace,presence,activity]);
+  const [socket]=useState(()=>new RealtimeClient());
+  const [connection,setConnection]=useState<ConnectionStatus>("Disconnected");
+  const [historyGeneration,reloadHistory]=useState(0);
+  const realtime=auth?.realtime===true;
+  const transferredFiles=useRef(new WeakMap<File,{id:string;attachment:string}>());
   const [server,setServer]=useState("community");
   const [inbox,setInbox]=useState(false);
-  const [directMessages,setDirectMessages]=useState<DirectMessage[]|null>(null);
+  const [inboxSnapshot,setDirectMessages]=useState<DirectMessage[]|null>(null);
+  const directMessages=useMemo(()=>!presence?inboxSnapshot:inboxSnapshot?.map(dm=>({
+    ...dm,participants:dm.participants.map(person=>({...person,status:presence.get(person.id)??"offline"})),
+  }))??null,[inboxSnapshot,presence]);
   const directMessagesRef=useRef<DirectMessage[]>([]);
   const dmsAt=useRef<number|null>(null);
   const dmRefreshVersion=useRef(0);
@@ -490,7 +514,7 @@ export default function Community({localAuth=false}:{localAuth?:boolean}={}){
   const [unreadFrom,setUnreadFrom]=useState<{channel:string;id:number}|null>(null);
   const [sending,setSending]=useState(false);
   // Messages you sent that the server has not echoed back yet. They show at once, dimmed, so sending feels instant.
-  const [outbox,setOutbox]=useState<(Message&{channel:string})[]>([]);
+  const [outbox,setOutbox]=useState<PendingMessage[]>([]);
   // Sends go out one at a time, in the order you typed them.
   const [enqueue]=useState(serial);
   // Asks the poll loop for an update now, after you change something, instead of on its next tick.
@@ -565,6 +589,7 @@ export default function Community({localAuth=false}:{localAuth?:boolean}={}){
   const personId=person?.id;
   const [mediaDevices,setMediaDevices]=useState<{userId:string;devices:MediaDevicePreferences}>();
   useEffect(()=>{
+    // eslint-disable-next-line react-hooks/set-state-in-effect -- Load browser-only media preferences after sign-in.
     setMediaDevices(personId?{userId:personId,devices:loadMediaDevices(personId)}:undefined);
   },[personId]);
   const directMessage=inbox?directMessages?.find(c=>c.id===selected):undefined;
@@ -605,23 +630,185 @@ export default function Community({localAuth=false}:{localAuth?:boolean}={}){
     setToast(text);
   },[]);
   const refreshDirectMessages=useCallback(()=>{
+    if(realtime)return;
     dmRefreshVersion.current++;
     dmsAt.current=null;
     pollNow.current();
-  },[]);
+  },[realtime]);
   const [voice]=useState(()=>new VoiceSession(setCall,()=>refreshCall(n=>n+1),report));
-  const refreshAuth=useCallback(()=>request<Auth>("session").then(setAuth).catch(e=>setToast(e.message)),[]);
-  const refresh=useCallback(()=>request<Workspace>("workspace").then(setSpace),[]);
+  useLayoutEffect(()=>voice.setTransport((path,value)=>{
+    if(!realtime)return request(path,value);
+    if(path==="voice"){
+      const {action,channel,peer,cam,screen}=value as {action:string;channel:string;peer:string;cam?:boolean;screen?:boolean};
+      if(action==="join")return socket.request("voice.join",{channel,peer});
+      if(action==="leave")return socket.request("voice.leave",{channel,peer});
+      return socket.request("voice.media",{channel,peer,cam:!!cam,screen:!!screen});
+    }
+    const {data,...target}=value as {channel:string;peer:string;target:string;data:
+      |{type:"description";value:{type:"offer"|"answer";sdp?:string}}
+      |{type:"ice";value:RTCIceCandidateInit}|{type:"candidates";values:RTCIceCandidateInit[]}
+      |ClientPayloads["rtc.control"]["data"]};
+    if(data.type==="description"){
+      return data.value.type==="offer"?socket.request("rtc.offer",{...target,value:{type:"offer",sdp:data.value.sdp??""}})
+        :socket.request("rtc.answer",{...target,value:{type:"answer",sdp:data.value.sdp??""}});
+    }
+    if(data.type==="ice"||data.type==="candidates"){
+      return socket.request("rtc.ice_candidate",{...target,values:data.type==="ice"?[data.value]:data.values});
+    }
+    return socket.request("rtc.control",{...target,data});
+  }),[realtime,socket,voice]);
+  const voiceTail=useRef(Promise.resolve());
+  const recoverVoice=useRef<Call|null>(null);
+  const refreshSequence=useRef(0);
+  const lastAuthOwner=useRef<string|undefined>(undefined);
+  const updateAuth=useCallback((result:Auth)=>{
+    const owner=result.active?result.user?.id:undefined;
+    if(lastAuthOwner.current!==owner){
+      refreshSequence.current++;
+      voice.disconnect();
+      setSpace(null);setMessages([]);setOutbox([]);setDrafts({});setTyping([]);setRooms([]);
+      setPresence(undefined);setActivity(undefined);setDirectMessages(null);
+      directMessagesRef.current=[];
+      transferredFiles.current=new WeakMap();
+      lastAuthOwner.current=owner;
+    }
+    setAuth(result);
+  },[voice]);
+  const refreshAuth=useCallback(()=>request<Auth>("session").then(updateAuth).catch(error=>{
+    if(error instanceof RequestError&&error.status===401)location.reload();
+    else setToast(error.message);
+  }),[updateAuth]);
+  const refresh=useCallback(async()=>{
+    const sequence=++refreshSequence.current;
+    const result=await request<Workspace>("workspace");
+    if(sequence===refreshSequence.current)setSpace(result);
+  },[]);
+  const applyChanges=useCallback((changed:Message[])=>{
+    const changedById=new Map(changed.map(message=>[message.id,message]));
+    setMessages(previous=>{
+      const rows=new Map(previous.map(message=>[message.id,message]));
+      for(const message of changed){
+        if(message.deleted)rows.delete(message.id);
+        else if(rows.has(message.id)||message.id>(previous.at(-1)?.id??0))rows.set(message.id,message);
+      }
+      return [...rows.values()].sort((a,b)=>a.id-b.id).slice(-350).map(message=>updateReplyPreview(message,changedById));
+    });
+    setJumpHistory(history=>history&&{...history,messages:history.messages
+      .map(message=>changedById.get(message.id)??message).filter(message=>!message.deleted).map(message=>updateReplyPreview(message,changedById))});
+  },[]);
+  const applyNotices=useCallback((notices:Notice[])=>{
+    if(pingSounds&&notices.length)void playChatPing(prefs.output);
+    if(!document.hidden||!prefs.notifications||typeof Notification==="undefined"||Notification.permission!=="granted")return;
+    for(const notice of notices){
+      const notification=new Notification(notice.channelName,{body:notice.sender+(notice.mentioned?" mentioned you":" replied to you"),tag:"ra-"+notice.id});
+      notification.onclick=()=>{window.focus();navigateToMessage(notice.channel,notice.id);notification.close();};
+    }
+  },[pingSounds,prefs.notifications,prefs.output]);
+  const socketEvents=useRef<(event:ServerEvent)=>void>(()=>{});
+  useLayoutEffect(()=>{
+    socketEvents.current=event=>{
+      switch(event.type){
+        case "connection.resumed":
+        case "workspace.updated":
+        case "channel.created":
+        case "channel.updated":
+        case "channel.deleted":
+        case "server.updated":
+        case "member.updated":
+        case "member.removed":
+        case "permissions.updated":
+        case "moderation.updated":
+          void refresh().catch(()=>void refreshAuth());
+          break;
+        case "connection.resync_required":
+          if(event.payload.channel===chatId){
+            setMessages([]);setJumpHistory(undefined);setTyping([]);
+            reloadHistory(generation=>generation+1);
+          }
+          break;
+        case "message.created":
+        case "message.updated":
+        case "message.deleted":
+        case "reaction.updated":
+          if(event.payload.channel===chatId){
+            const message=event.payload.message;
+            applyChanges([message]);
+            if(message.uid===personId && message.client_message_id){
+              setOutbox(list=>list.filter(row=>row.client_message_id!==message.client_message_id));
+            }
+          }
+          break;
+        case "typing.updated":
+          if(event.payload.channel===chatId)setTyping(event.payload.names);
+          break;
+        case "notifications.updated": applyNotices(event.payload.notices);break;
+        case "activity.updated": setActivity(new Map(event.payload.channels.map(item=>[item.id,item.unread])));break;
+        case "presence.updated": setPresence(new Map(event.payload.people.map(item=>[item.id,item.status])));break;
+        case "inbox.updated":
+          directMessagesRef.current=event.payload.directMessages;
+          setDirectMessages(event.payload.directMessages);
+          break;
+        case "voice.state": {
+          const state=event.payload;
+          if(state.rooms)setRooms(state.rooms);
+          const current=voice.call;
+          if(current?.peer!==state.peer||!current)break;
+          voiceTail.current=voiceTail.current.then(async()=>{
+            if(voice.call!==current)return;
+            if(state.expired){
+              if(socket.isConnected())await current.recover();
+              else recoverVoice.current=current;
+            }
+            else if(state.voice===null){voice.ended(current);report("Your voice room connection ended.");}
+            else if(state.room&&(state.moved||state.room!==current.channel))followMove.current(current,state.room);
+            else if(state.voice||state.signals){
+              await current.update(state.voice??current.participants,state.signals??[]);
+            }
+            if(state.signalCursor!==undefined)current.signal=Math.max(current.signal,state.signalCursor);
+          }).catch(error=>report((error as Error).message));
+          break;
+        }
+      }
+    };
+  });
+  useEffect(()=>{
+    if(!auth?.active||!personId||!realtime)return;
+    socket.listen({
+      event:event=>socketEvents.current(event),
+      status:status=>{
+        setConnection(status);
+        if(status!=="Connected")setTyping([]);
+      },
+      authCheck:()=>void refreshAuth(),
+    });
+    socket.start(personId,()=>{
+      const current=voice.call;
+      return current?{channel:current.channel,peer:current.peer,cursor:current.signal}:undefined;
+    });
+    return ()=>socket.stop();
+  },[auth?.active,personId,realtime,refreshAuth,socket,voice]);
+  useEffect(()=>{
+    if(!realtime||!call||connection!=="Connected")return;
+    if(recoverVoice.current===call){
+      recoverVoice.current=null;
+      void call.recover().catch(error=>report(error.message));
+      return;
+    }
+    call.signallingRestored();
+    void socket.request("voice.sync",{channel:call.channel,peer:call.peer,cursor:call.signal}).catch(()=>{});
+  },[call,connection,realtime,report,socket]);
   useEffect(()=>{void refreshAuth();},[refreshAuth]);
   useEffect(()=>{
     if(!auth?.active){voice.disconnect();return;}
     void refresh().catch(e=>report(e.message));
+    if(realtime)return;
     const timer=setInterval(()=>void refresh().catch(()=>void refreshAuth()),10000);
     return ()=>clearInterval(timer);
-  },[auth?.active,refresh,report,refreshAuth,voice]);
+  },[auth?.active,realtime,refresh,report,refreshAuth,voice]);
   useEffect(()=>{
     if(!space)return;
     const availableServer=space.servers.find(s=>s.id===server)?.id??space.servers[0]?.id;
+    // eslint-disable-next-line react-hooks/set-state-in-effect -- Reconcile navigation after a remote access change.
     if(availableServer&&availableServer!==server)setServer(availableServer);
     if(inbox||space.channels.some(c=>c.id===selected&&c.server===availableServer))return;
     const first=space.channels.find(c=>c.server===availableServer&&c.kind==="text");
@@ -659,10 +846,12 @@ export default function Community({localAuth=false}:{localAuth?:boolean}={}){
   },[]);
   useEffect(()=>{
     jumpRequest.current++;
+    // eslint-disable-next-line react-hooks/set-state-in-effect -- Clear the previous channel before requesting history.
     setJumpHistory(undefined);
     setReady("");setMessages([]);setReply(null);setEdit(null);setTyping([]);setAwayFrom(null);stick.current=true;lastTyping.current=0;
     if(!chatId)return;
     let active=true;
+    let unsubscribe:(()=>void)|undefined;
     const timer=setTimeout(()=>void load(chatId,find,pinned).then(data=>{
       if(!active)return;
       // Remember where unread messages started, so the divider stays after they're marked read.
@@ -673,9 +862,11 @@ export default function Community({localAuth=false}:{localAuth?:boolean}={}){
       setUnreadFrom(!find&&!pinned&&firstNew?{channel:chatId,id:firstNew.id}:null);
       cursor.current=data.cursor;
       setMessages(data.messages);setHasMore(data.messages.length===50 && !find && !pinned);setReady(chatId);
+      if(realtime&&!find&&!pinned)unsubscribe=socket.subscribe(chatId,data.cursor);
     }).catch(e=>{if(active)report(e.message);}),find?220:0);
-    return ()=>{active=false;clearTimeout(timer);};
-  },[chatId,find,pinned,load,personId,report]);
+    return ()=>{active=false;clearTimeout(timer);unsubscribe?.();};
+  },[chatId,find,pinned,load,personId,report,realtime,socket,historyGeneration]);
+  // eslint-disable-next-line react-hooks/set-state-in-effect -- Close the channel-specific picker on navigation.
   useEffect(()=>{setPicker(null);},[chatId]);
   useEffect(()=>{
     if(!chatId||!mentionPickerOpen)return;
@@ -688,12 +879,12 @@ export default function Community({localAuth=false}:{localAuth?:boolean}={}){
       }catch{
         if(active)setMentionRoster(undefined);
       }finally{
-        if(active)timer=setTimeout(refreshPeople,5000);
+        if(active&&!realtime)timer=setTimeout(refreshPeople,5000);
       }
     };
     void refreshPeople();
     return ()=>{active=false;clearTimeout(timer);};
-  },[chatId,mentionPickerOpen]);
+  },[chatId,mentionPickerOpen,realtime,workspace]);
   useEffect(()=>{
     if(!auth?.active||!pingSounds)return;
     if(navigator.userActivation?.hasBeenActive)prepareChatPing();
@@ -732,7 +923,7 @@ export default function Community({localAuth=false}:{localAuth?:boolean}={}){
     return ()=>cancelAnimationFrame(frame);
   },[permalink,chatId,ready]);
   useEffect(()=>{
-    if(!auth?.active)return;
+    if(!auth?.active||realtime)return;
     let active=true,timer:ReturnType<typeof setTimeout>;
     let polling=false,again=false;
     pollNow.current=()=>{if(!active)return;if(polling){again=true;return;}clearTimeout(timer);timer=setTimeout(poll,0);};
@@ -764,17 +955,7 @@ export default function Community({localAuth=false}:{localAuth?:boolean}={}){
           }
         }
         if(result.noticeCursor!==undefined&&personId)noticeCursor.current={user:personId,id:result.noticeCursor};
-        if(pingSounds&&result.notices?.length)void playChatPing(prefs.output);
-        if(browserNotices&&document.hidden){
-          for(const notice of result.notices??[]){
-            const notification=new Notification(notice.channelName,{body:notice.sender+(notice.mentioned?" mentioned you":" replied to you"),tag:"ra-"+notice.id});
-            notification.onclick=()=>{
-              window.focus();
-              navigateToMessage(notice.channel,notice.id);
-              notification.close();
-            };
-          }
-        }
+        applyNotices(result.notices??[]);
         // Only Diagnostics shows latency, so other polls skip the re-render.
         if(modalRef.current==="diagnostics")setLatency(performance.now()-began);
         const nextRooms=result.rooms;
@@ -784,19 +965,9 @@ export default function Community({localAuth=false}:{localAuth?:boolean}={}){
           {const names=result.typing?.map(t=>t.name)??[];setTyping(previous=>previous.join("\n")===names.join("\n")?previous:names);}
           if(result.messages?.length){
             const changed=result.messages;
-            const changedById=new Map(changed.map(m=>[m.id,m]));
             const channel=params.get("channel");
-            setOutbox(list=>list.some(p=>p.channel===channel&&changed.some(m=>m.uid===p.uid&&m.body===p.body))?list.filter(p=>!(p.channel===channel&&changed.some(m=>m.uid===p.uid&&m.body===p.body))):list);
-            setMessages(previous=>{
-              const rows=new Map(previous.map(m=>[m.id,m]));
-              for(const message of changed){
-                if(message.deleted)rows.delete(message.id);
-                else if(rows.has(message.id)||message.id>(previous.at(-1)?.id??0))rows.set(message.id,message);
-              }
-              return [...rows.values()].sort((a,b)=>a.id-b.id).slice(-350).map(m=>updateReplyPreview(m,changedById));
-            });
-            setJumpHistory(history=>history&&{...history,messages:history.messages
-              .map(m=>changedById.get(m.id)??m).filter(m=>!m.deleted).map(m=>updateReplyPreview(m,changedById))});
+            setOutbox(list=>list.filter(p=>!(p.channel===channel&&changed.some(m=>m.uid===p.uid&&m.body===p.body))));
+            applyChanges(changed);
           }
         }
         if(liveCall&&voice.call===liveCall){
@@ -813,8 +984,8 @@ export default function Community({localAuth=false}:{localAuth?:boolean}={}){
       }
     };
     void poll();
-    return ()=>{active=false;clearTimeout(timer);};
-  },[auth?.active,ready,chatId,find,pinned,prefs.notifications,pingSounds,prefs.output,personId,refreshAuth,report,call,voice,dmsReady]);
+    return ()=>{active=false;clearTimeout(timer);pollNow.current=()=>{};};
+  },[applyChanges,applyNotices,auth?.active,realtime,ready,chatId,find,pinned,prefs.notifications,pingSounds,personId,refreshAuth,report,call,voice,dmsReady]);
   useEffect(()=>()=>voice.disconnect(),[voice]);
   // Once the app has loaded, fetch what joining a voice room needs (ICE servers and the denoiser model),
   // so a click on a voice channel does not wait for them.
@@ -873,22 +1044,23 @@ export default function Community({localAuth=false}:{localAuth?:boolean}={}){
   useEffect(()=>{
     const last=messages.at(-1);
     if(!last||!chatId||ready!==chatId||find||pinned||showingHistory)return;
+    const read=()=>realtime?socket.request("message.read",{channel:chatId,id:last.id}):request("read",{channel:chatId,id:last.id});
     if(!isDirectChat){
-      if(!document.hidden)void request("read",{channel:chatId,id:last.id}).catch(()=>{});
+      if(!document.hidden)void read().catch(()=>{});
       return;
     }
     if(!dmAtBottom)return;
     const markRead=()=>{
       const dm=directMessagesRef.current.find(c=>c.id===chatId);
       if(document.hidden||!dm||dm.readThrough>=last.id)return;
-      void request("read",{channel:chatId,id:last.id}).then(()=>{
+      void read().then(()=>{
         refreshDirectMessages();
       }).catch(()=>{});
     };
     markRead();
     document.addEventListener("visibilitychange",markRead);
     return ()=>document.removeEventListener("visibilitychange",markRead);
-  },[messages,chatId,ready,find,pinned,showingHistory,isDirectChat,dmAtBottom,refreshDirectMessages]);
+  },[messages,chatId,ready,find,pinned,showingHistory,isDirectChat,dmAtBottom,refreshDirectMessages,realtime,socket,connection]);
   useEffect(()=>{
     if(peopleView&&focusPeople.current&&peopleSearch.current){
       peopleSearch.current.focus();
@@ -1007,7 +1179,7 @@ export default function Community({localAuth=false}:{localAuth?:boolean}={}){
     onDrop:e=>{const uid=e.dataTransfer.getData(voiceMoveType);setDropRoom("");if(uid){e.preventDefault();void moveMember(uid,c);}},
   }:undefined;
   async function logout(){
-    try{const {signOut}=await request<{signOut?:string}>("logout",{});voice.disconnect();location.assign(signOut??"/signout-with-chatgpt?return_to=%2F");}
+    try{const {signOut}=await request<{signOut?:string}>("logout",{});voice.disconnect();socket.stop();location.assign(signOut??"/signout-with-chatgpt?return_to=%2F");}
     catch(e){report((e as Error).message);}
   }
   async function enroll(event:FormEvent<HTMLFormElement>){
@@ -1015,21 +1187,59 @@ export default function Community({localAuth=false}:{localAuth?:boolean}={}){
     const data=new FormData(event.currentTarget);
     try{
       const result=await request<Auth>("enroll",localAuth?{}:Object.fromEntries(data.entries()));
-      setAuth(result);
+      updateAuth({...result,realtime:auth?.realtime});
     }catch(e){report((e as Error).message);}
   }
+  function submitPending(pending:PendingMessage){
+    const {channel,body:text,reply,client_message_id:clientMessageId}=pending;
+    if(!clientMessageId)return;
+    setOutbox(list=>list.map(row=>row.id===pending.id?{...row,failed:false}:row));
+    void enqueue(()=>socket.request("message.create",{channel,text,reply,clientMessageId},{retry:true})).then(result=>{
+      if(result.type==="message.ack"){
+        // Keep the row until the subscriber also sees the committed projection.
+        if(feed.current?.dataset.channel!==channel)setOutbox(list=>list.filter(row=>row.id!==pending.id));
+        else setTimeout(()=>setOutbox(list=>list.filter(row=>row.id!==pending.id)),12_000);
+      }else setOutbox(list=>list.map(row=>row.id===pending.id?{...row,failed:true}:row));
+    },error=>{
+      setOutbox(list=>list.map(row=>row.id===pending.id?{...row,failed:true}:row));
+      report((error as Error).message);
+    });
+  }
+  async function commitFile(data:FormData,file:File,text:string,replyId:number|undefined,withProgress:boolean){
+    if(!realtime){
+      if(withProgress)await uploadWithProgress(data,fraction=>setProgress({name:file.name,fraction}));
+      else await request("upload",data);
+      return;
+    }
+    let staged=transferredFiles.current.get(file);
+    if(!staged){
+      data.set("stage","1");
+      const result=withProgress?await uploadWithProgress(data,fraction=>setProgress({name:file.name,fraction}))
+        :await request<{attachment?:string}>("upload",data);
+      if(!result.attachment)throw new Error("RaRRcord did not confirm the upload.");
+      staged={attachment:result.attachment,id:crypto.randomUUID()};
+      transferredFiles.current.set(file,staged);
+    }
+    await socket.request("message.create",{channel:chatId,text,reply:replyId,clientMessageId:staged.id,attachment:staged.attachment},{retry:true});
+    transferredFiles.current.delete(file);
+  }
+  const sendText=(channel:string,text:string,reply?:number)=>realtime
+    ?socket.request("message.create",{channel,text,reply,clientMessageId:crypto.randomUUID()},{retry:true})
+    :request("message",{channel,text,reply,action:"send"});
   async function send(event:FormEvent){
     event.preventDefault();
     const text=draft.trim();
     if((!text&&!gif&&!files.length)||!chatChannel||sending)return;
     if(!edit&&!gif&&!files.length&&person){
+      if(outbox.length>=64){report("Finish or dismiss pending messages before sending more.");return;}
       // Plain text: clear the box and show the message straight away; requests go out in order behind the scenes.
       const channel=chatId,replyTo=reply?.id;
-      const pending=pendingMessage(person,channel,text,reply);
+      const pending:PendingMessage={...pendingMessage(person,channel,text,reply),client_message_id:realtime?crypto.randomUUID():undefined};
       setOutbox(list=>[...list,pending]);
       setDrafts(previous=>previous[channel]===draft?{...previous,[channel]:""}:previous);
       closeJumpHistory();setReply(null);draftInput.current?.focus();
       if(find||pinned){setFind("");setPinned(false);}
+      if(realtime){submitPending(pending);return;}
       const drop=()=>setOutbox(list=>list.filter(p=>p!==pending));
       void enqueue(()=>request("message",{channel,text,action:"send",reply:replyTo})).then(()=>{
         pollNow.current();
@@ -1052,18 +1262,21 @@ export default function Community({localAuth=false}:{localAuth?:boolean}={}){
             data.set("reply",String(reply.id));
           }
           setProgress({name:item.file.name,fraction:0});
-          await uploadWithProgress(data,fraction=>setProgress({name:item.file.name,fraction}));
+          await commitFile(data,item.file,"",reply&&!text&&index===0?reply.id:undefined,true);
           setStaged(list=>list.filter(s=>s.key!==item.key));
         }
         setProgress(null);
-        if(text)await request("message",{channel:chatId,text,action:"send",reply:reply?.id});
+        if(text)await sendText(chatId,text,reply?.id);
       }else if(gif&&!edit){
         const data=new FormData();
         data.set("channel",chatId);data.set("file",gif);data.set("gif","1");data.set("text",text);
         if(reply)data.set("reply",String(reply.id));
-        await request("upload",data);
+        await commitFile(data,gif,text,reply?.id,false);
         setGifDraft(previous=>previous?.file===gif?null:previous);
-      }else await request("message",{channel:chatId,text,action:edit?"edit":"send",id:edit?.id,reply:reply?.id});
+      }else if(edit){
+        if(realtime)await socket.request("message.update",{channel:chatId,id:edit.id,text});
+        else await request("message",{channel:chatId,text,action:"edit",id:edit.id});
+      }else await sendText(chatId,text,reply?.id);
       setDrafts(previous=>previous[chatId]===draft?{...previous,[chatId]:""}:previous);
       pollNow.current();
       if(feed.current?.dataset.channel===chatId){
@@ -1081,8 +1294,15 @@ export default function Community({localAuth=false}:{localAuth?:boolean}={}){
     setStaged(previous=>[...previous,...list.map(file=>({channel:chatId,file,key:file.name+file.size+Math.random()}))].slice(-10));
     draftInput.current?.focus();
   }
-  async function action(kind:string,m:Message,extra:object={}){
-    try{await request("message",{channel:chatId,action:kind,id:m.id,...extra});pollNow.current();}
+  async function action(kind:string,m:Message,extra:{emoji?:string;remove?:boolean;reason?:string}={}){
+    try{
+      const target={channel:chatId,id:m.id};
+      if(!realtime){await request("message",{...target,action:kind,...extra});pollNow.current();}
+      else if(kind==="react")await socket.request(extra.remove?"reaction.remove":"reaction.add",{...target,emoji:extra.emoji??""});
+      else if(kind==="delete")await socket.request("message.delete",target);
+      else if(kind==="pin")await socket.request("message.pin",target);
+      else if(kind==="report")await socket.request("message.report",{...target,reason:extra.reason??""});
+    }
     catch(e){report((e as Error).message);}
   }
   function closeJumpHistory(){
@@ -1119,7 +1339,7 @@ export default function Community({localAuth=false}:{localAuth?:boolean}={}){
     setDraft(text);
     if(Date.now()-lastTyping.current>3000){
       lastTyping.current=Date.now();
-      void request("typing",{channel:chatId}).catch(()=>{});
+      void (realtime?socket.request(text?"typing.start":"typing.stop",{channel:chatId}):request("typing",{channel:chatId})).catch(()=>{});
     }
   }
   function trackMention(input:HTMLTextAreaElement){
@@ -1308,6 +1528,7 @@ export default function Community({localAuth=false}:{localAuth?:boolean}={}){
         <div className="location-title">{mainStage?<Volume2 size={22}/>:directMessage?<ConversationAvatar dm={directMessage} presence/>:inbox?<MessageSquare size={22}/>:channel?.kind==="private"?<LockKeyhole size={20}/>:<Hash size={22}/>}<h1>{mainStage?callTitle??channel?.name??"Voice room":channel?.name??(inbox?"Direct messages":currentServer?.name??"Community")}</h1></div>
         <span className="channel-description">{channel?.description}</span>
         <div className="top-actions">
+          {realtime&&<span className="connection-status" data-state={connection} role="status" title={connection}><i aria-hidden="true"/>{connection}</span>}
           {call&&!mainStage&&<button className="subtle" onClick={()=>{setFind("");setPinned(false);setStage(true);}}>View call</button>}
           {mainStage&&voiceRoom&&<button type="button" className={"sidechat-toggle"+(sidechatOpen?" active":"")} aria-expanded={sidechatOpen} aria-controls={sidechatOpen?"voice-sidechat":undefined} aria-label={sidechatOpen?"Close sidechat":"Open sidechat"} title="Sidechat" onClick={()=>setSidechat(sidechatOpen?"":voiceRoom.id)}><MessageSquare size={20}/>{!sidechatOpen&&voiceRoom.unread>0&&<b className="badge">{Math.min(voiceRoom.unread,99)}{voiceRoom.unread>99?"+":""}</b>}</button>}
           {!mainStage&&chatChannel&&<><label className="search"><Search size={16}/><input aria-label="Search messages" value={find} placeholder="Search messages" onChange={e=>setFind(e.target.value)}/></label><IconButton label="Pinned messages" active={pinned} onClick={()=>setPinned(!pinned)}><Pin size={19}/></IconButton></>}
@@ -1392,8 +1613,11 @@ export default function Community({localAuth=false}:{localAuth?:boolean}={}){
           {!bounded.length&&!(chatId&&ready!==chatId)&&<div className="blank"><span className="empty-icon">{sidechatOpen||isDirectChat?<MessageSquare size={26}/>:<Hash size={26}/>}</span><h2>{!chatChannel?(emptyServer?"No channels yet":"Welcome to RaRRcord"):find?"No matching messages":pinned?"No pinned messages":chatChannel.name}</h2>{(!chatId||ready===chatId)&&<p>{!chatChannel?(emptyServer?"This server has no channels you can open.":"Choose a channel to get started."):find?"Try another search.":pinned?"Pinned messages will appear here.":"Start the conversation."}</p>}{!chatChannel&&emptyServer&&admin&&<button className="primary" onClick={()=>openAdmin("Servers")}>Manage channels</button>}</div>}
           {bounded.map((m,i)=><MessageRow key={m.id} m={m} channel={chatId} links={links} previous={bounded[i-1]} replyTo={m.reply?byId.get(m.reply):undefined}
             me={personId} username={person?.username} admin={person?.role==="admin"} menuOpen={menu===m.id} unreadStart={!viewingHistory&&unreadFrom?.channel===chatId&&unreadFrom.id===m.id} actions={rowActions}/>)}
-          {!viewingHistory&&ready===chatId&&!find&&!pinned&&outbox.filter(p=>p.channel===chatId).map((p,i,list)=><div key={p.id} className="pending-message" inert aria-label="Sending">
+          {!viewingHistory&&ready===chatId&&!find&&!pinned&&outbox.filter(p=>p.channel===chatId).map((p,i,list)=><div key={p.id} className="pending-message" data-failed={!!p.failed} aria-label={p.failed?"Message failed":"Sending"}>
+            {p.failed&&<span className="pending-actions">Message failed <button type="button" onClick={()=>submitPending(p)}>Retry</button> <button type="button" onClick={()=>setOutbox(list=>list.filter(row=>row.id!==p.id))}>Dismiss</button></span>}
+            <div inert>
             <MessageRow m={p} channel={chatId} links={links} previous={i?list[i-1]:bounded.at(-1)} replyTo={p.reply?byId.get(p.reply):undefined} me={personId} username={person?.username} admin={false} menuOpen={false} actions={rowActions}/>
+            </div>
           </div>)}
         </div></div>
         {unseen>0&&<button type="button" className="jump-present" onClick={()=>{if(feed.current){stick.current=true;feed.current.scrollTop=feed.current.scrollHeight;}setAwayFrom(null);}}>{unseen===1?"1 new message":unseen+" new messages"}<ArrowDown size={15}/></button>}
@@ -1461,7 +1685,7 @@ export default function Community({localAuth=false}:{localAuth?:boolean}={}){
     <ConfirmHost/>
     {modal&&<Modal key={modal} wide={modal==="admin"} className={modal==="switch"?"switch-dialog":""} onClose={()=>{if(modal==="dm"){dmRequest.current++;setOpeningDm(false);}setModal("");}} title={modal==="moderate"?"Moderate "+(space?.people.find(p=>p.id===moderating)?.name??"member"):({admin:"Administration",settings:"User settings",diagnostics:"Connection diagnostics",dm:"New group message",help:"RaRRcord help",switch:"Jump to"} as Record<string,string>)[modal]}>
       {modal==="settings"&&person&&<><UserSettings key={person.id} localAuth={localAuth} person={person} prefs={prefs} limit={limit} save={devices=>{setMediaDevices({userId:person.id,devices});void refresh();void refreshAuth();setModal("");report(call?"Settings saved. Rejoin the call to apply media changes.":"Settings saved.");}} report={report} signOut={logout}/></>}
-      {modal==="diagnostics"&&<Diagnostics call={call} latency={latency} errors={errors}/>}
+      {modal==="diagnostics"&&<Diagnostics call={call} latency={latency} errors={errors} socket={realtime?socket:undefined}/>}
       {modal==="moderate"&&space&&(()=>{
         const target=space.people.find(p=>p.id===moderating);
         if(!target)return <p>That member is no longer available.</p>;
@@ -1489,6 +1713,7 @@ function GifPreview({file,remove}:{file:File;remove:()=>void}){
   const [url,setUrl]=useState("");
   useEffect(()=>{
     const preview=URL.createObjectURL(file);
+    // eslint-disable-next-line react-hooks/set-state-in-effect -- The object URL is created and revoked by this effect.
     setUrl(preview);
     return ()=>URL.revokeObjectURL(preview);
   },[file]);
