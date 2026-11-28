@@ -3,6 +3,7 @@ import { localOrigin, localLogout } from "./local-auth.ts";
 import { allow, dailyUploadBytes, readLimits } from "./limits.ts";
 import { backgroundPresets } from "../lib/backgrounds.ts";
 import { everyoneMention, mentionsUser } from "../lib/chat-mentions.ts";
+import { videoContentType } from "../lib/video-attachments.ts";
 
 type Value = string | number | null;
 type User = { id:string; username:string; name:string; state:string; role:string; status:string; seen:number; avatar:string|null; epoch:number; prefs:string };
@@ -406,11 +407,30 @@ async function route(request:Request, env:Cloudflare.Env):Promise<Response> {
     const etag='"'+storageKey+'"';
     const caching={"cache-control":path==="attachment"?"private, max-age=31536000, immutable":"private, max-age=300","etag":etag,"x-content-type-options":"nosniff"};
     if (request.headers.get("if-none-match")===etag) return new Response(null,{status:304,headers:caching});
-    const object=await env.BUCKET.get(storageKey);
+    const download=q.has("download");
+    // Use a separate URL because older attachment responses may still be cached as downloads.
+    const video=path==="attachment" && q.get("play")==="1" && !download ? videoContentType(filename) : undefined;
+    const ifRange=request.headers.get("if-range");
+    const range=video && (!ifRange || ifRange===etag) ? /^bytes=(\d*)-(\d*)$/i.exec(request.headers.get("range")??"") : null;
+    let partial:Record<string,string>|undefined;
+    let storageRange:{offset:number;length:number}|undefined;
+    if (range && (range[1] || range[2])) {
+      const metadata=await env.BUCKET.head(storageKey);
+      if (!metadata) deny(404,"File unavailable.");
+      const size=metadata.size;
+      const start=range[1]?Number(range[1]):Math.max(0,size-Number(range[2]));
+      const end=range[1]&&range[2]?Math.min(size-1,Number(range[2])):size-1;
+      if (start>end) return new Response(null,{status:416,headers:{...caching,"accept-ranges":"bytes","content-range":"bytes */"+size}});
+      storageRange={offset:start,length:end-start+1};
+      partial={"content-range":`bytes ${start}-${end}/${size}`,"content-length":String(storageRange.length)};
+    }
+    const object=await env.BUCKET.get(storageKey,storageRange?{range:storageRange}:undefined);
     if (!object) deny(404,"File unavailable.");
-    const media=object.httpMetadata?.contentType ?? "application/octet-stream";
-    return new Response(object.body,{headers:{...caching,"content-type":media,
-      "content-disposition":(media.startsWith("image/") && !q.has("download")?"inline":"attachment")+"; filename*=UTF-8''"+encodeURIComponent(filename),
+    const storedMedia=object.httpMetadata?.contentType ?? "application/octet-stream";
+    const media=storedMedia==="application/octet-stream" && video ? video : storedMedia;
+    return new Response(object.body,{status:partial?206:200,headers:{...caching,...partial,"content-type":media,
+      ...(video?{"accept-ranges":"bytes",...(!partial?{"content-length":String(object.size)}:{})}:{}),
+      "content-disposition":(!download && (media.startsWith("image/") || media===video)?"inline":"attachment")+"; filename*=UTF-8''"+encodeURIComponent(filename),
       "content-security-policy":"default-src 'none'; sandbox"}});
   }
   if (path==="admin" && !write) {

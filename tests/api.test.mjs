@@ -27,15 +27,24 @@ function fixture() {
   const objects=new Map();
   const BUCKET={
     async put(key,data,{httpMetadata}){objects.set(key,{body:await new Response(data).arrayBuffer(),httpMetadata});},
-    async get(key){return objects.get(key);},
+    async head(key){
+      const object=objects.get(key);
+      return object&&{size:object.body.byteLength};
+    },
+    async get(key,{range}={}){
+      const object=objects.get(key);
+      if(!object)return;
+      const body=range?object.body.slice(range.offset,range.offset+range.length):object.body;
+      return {...object,body,size:object.body.byteLength};
+    },
     async delete(key){for(const k of [key].flat())objects.delete(k);},
   };
   const origin="https://ra.example";
   const env={DB,BUCKET,RARRCORD_OWNER_EMAIL:"owner@example.test"};
   function visitor(id,email=id+"@example.test") {
     let cookie="";
-    return async (path,{input,expect=200,otherOrigin,keepCookie=true,contentType,noLength}={})=>{
-      const headers=new Headers();
+    return async (path,{input,expect=200,otherOrigin,keepCookie=true,contentType,noLength,requestHeaders,responseHeaders}={})=>{
+      const headers=new Headers(requestHeaders);
       if(id){headers.set("x-rarrcord-user-id",id);headers.set("x-rarrcord-user-email",email);}
       if(cookie&&keepCookie)headers.set("cookie",cookie);
       if(input!==undefined){
@@ -52,6 +61,7 @@ function fixture() {
       }
       const result=await api(new Request(origin+"/api/ra/"+path,{method:input===undefined?"GET":"POST",headers,body:payload}),env);
       if(contentType)assert.equal(result.headers.get("content-type"),contentType);
+      for(const [name,value] of Object.entries(responseHeaders??{}))assert.equal(result.headers.get(name),value);
       const received=result.headers.get("set-cookie");
       if(received){
         assert.match(received,/HttpOnly; Secure; SameSite=Strict/);
@@ -116,6 +126,30 @@ test("message changes, private uploads and voice signaling stay inside authorize
   const file=(await member("history?channel="+privateId)).messages[0].attachment;
   assert.equal(new TextDecoder().decode(await member("attachment?key="+file)),"private notes");
   await second("attachment?key="+file,{expect:404});
+
+  const clip=new FormData();
+  clip.set("channel",privateId);
+  const bytes=Buffer.from("video bytes");
+  clip.set("file",new Blob([bytes],{type:"video/mp4"}),"clip.MP4");
+  await member("upload",{input:clip});
+  const video=(await member("history?channel="+privateId)).messages.find(message=>message.filename==="clip.MP4");
+  const attachmentPath="attachment?key="+video.attachment;
+  const videoPath=attachmentPath+"&play=1";
+  const inline="inline; filename*=UTF-8''clip.MP4";
+  assert.deepEqual(Buffer.from(await member(videoPath,{contentType:"video/mp4",responseHeaders:{
+    "content-disposition":inline,"accept-ranges":"bytes","content-length":"11",
+  }})),bytes);
+  assert.deepEqual(Buffer.from(await member(videoPath,{expect:206,requestHeaders:{range:"bytes=2-5"},responseHeaders:{
+    "content-range":"bytes 2-5/11","content-length":"4","content-disposition":inline,
+  }})),bytes.subarray(2,6));
+  assert.deepEqual(Buffer.from(await member(videoPath,{expect:206,requestHeaders:{range:"bytes=-3"},responseHeaders:{
+    "content-range":"bytes 8-10/11",
+  }})),bytes.subarray(8));
+  await member(videoPath,{expect:416,requestHeaders:{range:"bytes=11-"},responseHeaders:{"content-range":"bytes */11"}});
+  await second(videoPath,{expect:404,requestHeaders:{range:"bytes=0-1"}});
+  assert.deepEqual(Buffer.from(await member(attachmentPath+"&download=1",{contentType:"application/octet-stream",responseHeaders:{
+    "content-disposition":"attachment; filename*=UTF-8''clip.MP4",
+  }})),bytes);
   const peer=crypto.randomUUID(), peer2=crypto.randomUUID();
   assert.deepEqual(await member("ice"),{servers:[{urls:"stun:stun.cloudflare.com:3478"}],relay:false});
   await owner("admin",{input:{action:"settings",bitrate:8000,upload:1000000,stun:"stun:stun.example.test:3478"}});
