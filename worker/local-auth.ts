@@ -66,6 +66,32 @@ async function allowAttempt(db: D1Database, bucket: string, limit: number, minut
   return !!row && row.hits <= limit;
 }
 
+// Changes the signed-in account's password. The current password is always required, so a
+// borrowed or stolen session cookie alone cannot take over the account. Other devices are signed out.
+export async function localChangePassword(request: Request, env: Cloudflare.Env, current: unknown, next: unknown): Promise<{ ok: true } | { status: number; error: string }> {
+  const db = env.DB, raw = token(request);
+  if (!db || !raw || !localOrigin(env)) return { status: 401, error: "Sign in to change your password." };
+  const session = await db.prepare("SELECT s.username FROM local_sessions s JOIN local_accounts a ON a.username=s.username WHERE s.token=? AND s.expires>?")
+    .bind(hash(raw), Date.now()).first<{username:string}>();
+  if (!session) return { status: 401, error: "Sign in to change your password." };
+  const username = session.username;
+  if (typeof current !== "string" || typeof next !== "string" || !current || current.length > 128) return { status: 400, error: "Enter your current password and a new password." };
+  if (next.length < 12 || next.length > 128) return { status: 400, error: "Your new password must be 12 to 128 characters." };
+  if (next === current) return { status: 400, error: "Choose a new password different from your current one." };
+  if (next.trim().normalize("NFKC").toLowerCase() === username) return { status: 400, error: "Choose a password different from your username." };
+  const minute = Math.floor(Date.now() / 60000);
+  // Shares the sign-in limits, so guessing the current password here is no faster than at sign-in.
+  if (!await allowAttempt(db, "global", 24, minute) || !await allowAttempt(db, "user:" + username, 6, minute)) return { status: 429, error: "Too many attempts. Try again in a minute." };
+  const account = await db.prepare("SELECT salt,password_hash FROM local_accounts WHERE username=?").bind(username).first<{salt:string;password_hash:string}>();
+  if (!account || !same(derive(current, account.salt), account.password_hash)) return { status: 403, error: "Your current password is incorrect." };
+  const salt = randomBytes(16).toString("hex");
+  await db.batch([
+    db.prepare("UPDATE local_accounts SET salt=?,password_hash=? WHERE username=?").bind(salt, derive(next, salt), username),
+    db.prepare("DELETE FROM local_sessions WHERE username=? AND token<>?").bind(username, hash(raw)),
+  ]);
+  return { ok: true };
+}
+
 export async function localAuthRoute(request: Request, env: Cloudflare.Env): Promise<Response> {
   const db = env.DB, origin = localOrigin(env);
   const owner = env.RARRCORD_LOCAL_OWNER ?? "";
