@@ -141,6 +141,8 @@ export type ServerPayloads = {
   "message.ack": { clientMessageId: string; id: number; created: number };
   "typing.updated": { channel: string; names: string[] };
   "presence.updated": { people: { id: string; status: string }[] };
+  // Each visible person's WebSocket round trip to the server, in milliseconds.
+  "latency.updated": { people: { id: string; ms: number }[] };
   "inbox.updated": { directMessages: DirectMessage[] };
   "activity.updated": { channels: { id: string; unread: number }[] };
   "notifications.updated": { notices: Notice[]; cursor: number };

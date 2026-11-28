@@ -14,6 +14,7 @@ import { videoContentType } from "../lib/video-attachments";
 import { cleanAnnouncements, joinAnnouncement, playChatPing, playVoiceCue, prepareChatPing, speakAnnouncement } from "./voice-sounds";
 import { canBoost, route, setGain, type Route, loadScreenPreview, loadVolumes, maxVolume, saveScreenPreview, setVolume, streamVolumeKey } from "./user-volume";
 import { accountPreferences, loadMediaDevices, saveMediaDevices, type MediaDevicePreferences } from "./media-device-preferences";
+import { voiceQualities, voiceQuality } from "./voice-quality";
 import { microphoneConstraints, preloadVoice, processVoice, suppressionMode, suppressionModes, type VoiceProcessor } from "./noise-suppression";
 import { VoiceSession, codecs, iceServers, type Call, type Feed, type Metrics, type Participant, type Signal } from "./rtc";
 import { request, RequestError, defaults, qualities, appLogoUrl, serverPictureUrl, serverBackground, type Channel, type DirectMessage, type Message, type Person, type Preferences, type ReplyPreview, type Server } from "./ra-client";
@@ -63,16 +64,27 @@ function ConversationList({threads,selected,open}:{threads:DirectMessage[]|null;
     </button>)}
   </nav>;
 }
+// Connection quality from a person's round trip to the server, banded like Discord's signal icon.
+function pingLevel(ms:number){return ms<100?"good":ms<200?"fair":"poor";}
+function Ping({ms}:{ms?:number}){
+  if(ms===undefined)return null;
+  const level=pingLevel(ms),bars=level==="good"?3:level==="fair"?2:1;
+  const quality=level==="good"?"Good":level==="fair"?"Fair":"Poor";
+  return <span className={"ping "+level} role="img" aria-label={"Ping "+ms+" milliseconds, "+quality.toLowerCase()+" connection"} title={quality+" connection · "+ms+" ms ping"}>
+    <svg viewBox="0 0 11 10" width="11" height="10" aria-hidden="true">{[4,7,10].map((h,i)=><rect key={i} x={i*4} y={10-h} width="3" height={h} rx="1" className={i<bars?"on":undefined}/>)}</svg>
+    <span aria-hidden="true">{ms>999?"999+":ms}<small>ms</small></span>
+  </span>;
+}
 type VoiceMember={uid:string;name:string;avatar:boolean;live:boolean;cam:boolean;speaking:boolean};
 // Dragging a person between voice rooms carries their user id under this type.
 const voiceMoveType="application/x-rarrcord-voice-member";
-function VoiceMembers({members,movable,dropProps,manage}:{members:VoiceMember[];movable:boolean;dropProps?:HTMLAttributes<HTMLElement>;manage?:(uid:string)=>void}){
+function VoiceMembers({members,movable,dropProps,manage,pings}:{members:VoiceMember[];movable:boolean;dropProps?:HTMLAttributes<HTMLElement>;manage?:(uid:string)=>void;pings?:ReadonlyMap<string,number>}){
   if(!members.length)return null;
   return <ul className="voice-members" aria-label="In this voice room" {...dropProps}>{members.map(m=><li key={m.uid} className={(m.speaking?"speaking":"")+(movable?" movable":"")}
     draggable={movable||undefined} title={movable?"Drag to another voice room to move "+m.name:undefined}
     onDragStart={movable?e=>{e.dataTransfer.setData(voiceMoveType,m.uid);e.dataTransfer.setData("text/plain",m.name);e.dataTransfer.effectAllowed="move";}:undefined}
     onContextMenu={manage?e=>{e.preventDefault();manage(m.uid);}:undefined}>
-    <Avatar name={m.name} uid={m.uid} has={m.avatar}/><span>{m.name}</span>{m.cam&&<Video size={13} aria-label="Camera on"/>}{m.live&&<b className="live-tag">LIVE</b>}
+    <Avatar name={m.name} uid={m.uid} has={m.avatar}/><span>{m.name}</span>{m.cam&&<Video size={13} aria-label="Camera on"/>}{m.live&&<b className="live-tag">LIVE</b>}<Ping ms={pings?.get(m.uid)}/>
   </li>)}</ul>;
 }
 // How long a voice room's call has been going, ticking every second like Discord's channel timer.
@@ -255,11 +267,11 @@ function VolumeControl({label,value,output,change}:{label:string;value:number;ou
   </span>;
 }
 // One person or screen on the call stage. Video fills the tile; name, actions and fullscreen sit on top.
-function StageTile({name,uid,avatar=false,speaking=false,screen=false,live=false,stream,mirror=false,deaf,output,volume,actions}:{name:string;uid:string;avatar?:boolean;speaking?:boolean;screen?:boolean;live?:boolean;stream?:MediaStream;mirror?:boolean;deaf:boolean;output:string;volume:number;actions?:ReactNode}){
+function StageTile({name,uid,avatar=false,speaking=false,screen=false,live=false,stream,mirror=false,deaf,output,volume,actions,ping}:{name:string;uid:string;avatar?:boolean;speaking?:boolean;screen?:boolean;live?:boolean;stream?:MediaStream;mirror?:boolean;deaf:boolean;output:string;volume:number;actions?:ReactNode;ping?:number}){
   const tile=useRef<HTMLDivElement>(null);
   return <div ref={tile} className={"stage-tile"+(screen?" screen":"")+(stream?" has-video":"")+(speaking?" speaking":"")+(mirror?" mirror":"")}>
     {stream?<Media feed={{key:uid,peer:uid,kind:screen?"screen":"cam",stream}} deaf={deaf} output={output} volume={volume} video/>:<Avatar name={name.replace(/ \(you\)$/,"")} uid={uid} has={avatar}/>}
-    <div className="tile-label">{screen?<MonitorUp size={14}/>:null}<span>{name}</span>{live&&<b className="live-tag">LIVE</b>}</div>
+    <div className="tile-label">{screen?<MonitorUp size={14}/>:null}<span>{name}</span>{live&&<b className="live-tag">LIVE</b>}<Ping ms={ping}/></div>
     <div className="tile-actions">{actions}
       {stream&&<button type="button" aria-label={"Full screen: "+name} title="Full screen" onClick={()=>{if(document.fullscreenElement)void document.exitFullscreen();else void tile.current?.requestFullscreen().catch(()=>{});}}><Expand size={15}/></button>}
     </div>
@@ -422,10 +434,15 @@ function UserSettings({person,prefs,limit,save,report,signOut,localAuth}:{localA
       <PasswordSettings username={person.username} localAuth={localAuth} report={report}/>
       <button type="button" className="signout" onClick={signOut}>Sign out</button>
     </fieldset>
-    {tab==="appearance"&&<AppearanceSettings compact={form.compact} onCompactChange={compact=>change("compact",compact)}/>}
+    {tab==="appearance"&&<><AppearanceSettings compact={form.compact} onCompactChange={compact=>change("compact",compact)}/>
+      <fieldset><legend>Connection</legend>
+        <label className="inline"><input type="checkbox" checked={form.showPing!==false} onChange={e=>change("showPing",e.target.checked)}/>Show everyone’s ping next to their name</label>
+        <small className="ping-legend">Ping is the round trip from each person’s device to the RaRRcord server. <span className="ping good">Under 100 ms</span> <span className="ping fair">100–199 ms</span> <span className="ping poor">200 ms or more</span></small>
+      </fieldset></>}
     <fieldset hidden={tab!=="voice"}><legend>Audio and camera</legend>{device("Microphone","input","audioinput")}{device("Speaker","output","audiooutput")}{device("Camera","camera","videoinput")}
       <label>Speaking sensitivity<input type="range" min={1} max={30} value={form.sensitivity} onChange={e=>change("sensitivity",+e.target.value)}/></label>
       <label>Noise suppression<select value={suppressionMode(form)} onChange={e=>{const mode=e.target.value as NonNullable<Preferences["suppression"]>;setForm(f=>({...f,suppression:mode,noise:mode!=="off"}));}}>{suppressionModes.map(m=><option key={m.value} value={m.value}>{m.label}</option>)}</select></label>
+      <label>Voice quality<select value={voiceQuality(form)} onChange={e=>change("voiceQuality",e.target.value as NonNullable<Preferences["voiceQuality"]>)}>{voiceQualities.map(q=><option key={q.value} value={q.value}>{q.label}</option>)}</select></label>
       <div className="toggle-grid">{([["echo","Echo cancellation"],["gain","Automatic gain"],["ptt","Push to talk"]] as const).map(([k,label])=><label key={k}><input type="checkbox" checked={form[k]} onChange={e=>change(k,e.target.checked)}/>{label}</label>)}{(suppressionMode(form)==="strong"||suppressionMode(form)==="standard")&&<label><input type="checkbox" checked={form.voiceGate!==false} onChange={e=>change("voiceGate",e.target.checked)}/>Voice gate</label>}</div>
       {form.ptt&&<label>Push-to-talk key<input value={form.key} readOnly onKeyDown={e=>{if(e.code!=="Tab"){e.preventDefault();change("key",e.code);}}}/></label>}
       <div className="inline"><button type="button" onClick={()=>{if(testing.current){endTest();setTest("");}else void testMic();}}>{test.startsWith("Playing")?"Stop test":"Test microphone"}</button><span>{test}</span></div>
@@ -474,6 +491,7 @@ export default function Community({localAuth=false}:{localAuth?:boolean}={}){
   const [auth,setAuth]=useState<Auth|null>(null);
   const [workspace,setSpace]=useState<Workspace|null>(null);
   const [presence,setPresence]=useState<Map<string,string>>();
+  const [pings,setPings]=useState<ReadonlyMap<string,number>>(()=>new Map());
   const [activity,setActivity]=useState<Map<string,number>>();
   const space=useMemo(()=>workspace&&({
     ...workspace,
@@ -626,6 +644,9 @@ export default function Community({localAuth=false}:{localAuth?:boolean}={}){
   const setDraft=(text:string)=>setDrafts(previous=>({...previous,[chatId]:text}));
   const prefs={...defaults,...accountPreferences(space?.prefs??{}),...(mediaDevices?.userId===personId&&mediaDevices?.devices)};
   const pingSounds=!!space&&prefs.pingSounds!==false;
+  // Pings come from the WebSocket gateway, so the HTTPS polling fallback has none to show.
+  const shownPings=realtime&&prefs.showPing!==false?pings:undefined;
+  const pingOf=(uid:string)=>shownPings?.get(uid);
   const limit=Number(space?.settings.find(v=>v.key==="bitrate")?.value??0);
   const report=useCallback((message:string)=>{
     const text=friendlyError(message);
@@ -747,6 +768,7 @@ export default function Community({localAuth=false}:{localAuth?:boolean}={}){
         case "notifications.updated": applyNotices(event.payload.notices);break;
         case "activity.updated": setActivity(new Map(event.payload.channels.map(item=>[item.id,item.unread])));break;
         case "presence.updated": setPresence(new Map(event.payload.people.map(item=>[item.id,item.status])));break;
+        case "latency.updated": setPings(new Map(event.payload.people.map(item=>[item.id,item.ms])));break;
         case "inbox.updated":
           directMessagesRef.current=event.payload.directMessages;
           setDirectMessages(event.payload.directMessages);
@@ -1502,7 +1524,7 @@ export default function Community({localAuth=false}:{localAuth?:boolean}={}){
           return <Fragment key={c.id}><div className="channel-row"><button className={"channel "+(selected===c.id?"selected":"")+(unread?" unread":"")+(call?.channel===c.id?" connected":"")+(dropRoom===c.id?" drop-target":"")} onClick={()=>choose(c)} {...(c.kind==="voice"?dropProps(c):undefined)}>
             {c.kind==="voice"?<Volume2 size={19}/>:c.kind==="private"?<LockKeyhole size={17}/>:<Hash size={19}/>}<span>{c.name}</span>{since&&<CallTimer since={since}/>}
           </button>{admin&&c.server&&<button type="button" className="channel-gear" aria-label={"Edit channel "+c.name} title="Edit channel" onClick={()=>openAdmin("Servers",c.id)}><Settings size={15}/></button>}</div>
-          {c.kind==="voice"&&<VoiceMembers members={membersOf(c.id)} movable={canMove(c)} dropProps={dropProps(c)} manage={canMove(c)?manage:undefined}/>}</Fragment>;
+          {c.kind==="voice"&&<VoiceMembers members={membersOf(c.id)} movable={canMove(c)} dropProps={dropProps(c)} manage={canMove(c)?manage:undefined} pings={shownPings}/>}</Fragment>;
         })}</details>)}
       </div></>}
       <div className="user-area">
@@ -1554,7 +1576,7 @@ export default function Community({localAuth=false}:{localAuth?:boolean}={}){
               const cam=you?ownCam:feeds.find(f=>f.peer===participant.peer&&f.kind==="cam")?.stream;
               return <StageTile key={participant.peer} name={participant.name+(you?" (you)":"")} uid={participant.uid} avatar={avatars.get(participant.uid)??false}
                 speaking={call.speaking(participant.peer)} stream={cam} mirror={you} deaf={you||call.deaf} output={prefs.output} volume={voiceVolume(participant.peer)}
-                live={!!participant.screen}
+                live={!!participant.screen} ping={pingOf(participant.uid)}
                 actions={you?(participant.screen&&call.local.has("screen")&&!screenPreview?<button type="button" onClick={()=>previewScreen(true)}><Eye size={15}/>Show my screen</button>:null):<>
                   {participant.cam?<button type="button" onClick={()=>call.watch(participant.peer,"cam",!call.watching(participant.peer,"cam"))}>{call.watching(participant.peer,"cam")?<><VideoOff size={15}/>Hide camera</>:<><Video size={15}/>Show camera</>}</button>:null}
                   {participant.screen&&!call.watching(participant.peer,"screen")?<button type="button" onClick={()=>call.watch(participant.peer,"screen",true)}><MonitorUp size={15}/>Show screen</button>:null}
@@ -1680,7 +1702,7 @@ export default function Community({localAuth=false}:{localAuth?:boolean}={}){
     </main>
     {members&&<aside className="members-pane"><div className="members-title"><h2>Members</h2><span>{space?.people.length??""}</span></div>
       {!space&&<div className="skeleton-list members-skel" aria-label="Loading members">{[55,70,45,60].map((w,i)=><div key={i}><span className="skeleton avatar-skel"/><span className="skeleton" style={{width:w+"%"}}/></div>)}</div>}
-      {["online","offline"].map(group=>{const people=space?.people.filter(p=>group==="offline"?p.status==="offline":p.status!=="offline")??[];return <section key={group} className={"member-group "+group}><h3>{group==="online"?"Online":"Offline"} — {people.length}</h3>{people.map(p=><details className="member" key={p.id}><summary><Avatar name={p.name} uid={p.id} has={p.avatar} status={p.status}/><span><b>{p.name}</b><small>@{p.username}{p.role==="admin"?" · Admin":""}{timeoutOf(p.id)?" · Timed out":""}</small></span></summary>
+      {["online","offline"].map(group=>{const people=space?.people.filter(p=>group==="offline"?p.status==="offline":p.status!=="offline")??[];return <section key={group} className={"member-group "+group}><h3>{group==="online"?"Online":"Offline"} — {people.length}</h3>{people.map(p=><details className="member" key={p.id}><summary><Avatar name={p.name} uid={p.id} has={p.avatar} status={p.status}/><span><b>{p.name}</b><small>@{p.username}{p.role==="admin"?" · Admin":""}{timeoutOf(p.id)?" · Timed out":""}</small></span>{p.status!=="offline"&&<Ping ms={pingOf(p.id)}/>}</summary>
         {p.id!==person?.id&&<div className="member-menu"><button disabled={openingDm} onClick={()=>void openDirectMessage([p.id])}>Message</button><button onClick={async()=>{try{await request("block",{users:[p.id]});report("Member blocked.");}catch(e){report((e as Error).message);}}}>Block</button><button onClick={()=>void request("block",{users:[p.id],remove:true}).then(()=>report("Member unblocked.")).catch(e=>report(e.message))}>Unblock</button>{space?.moderates?.includes(server)&&p.role!=="admin"&&<button onClick={()=>manage(p.id)}>Moderate</button>}</div>}
       </details>)}</section>;})}
     </aside>}

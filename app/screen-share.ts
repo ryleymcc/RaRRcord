@@ -165,7 +165,8 @@ export async function previewTrack(track: MediaStreamTrack) {
 export const displayMediaOptions = (profile: ScreenProfile) => ({
   // Whole-screen capture of a borderless game is the cheapest path on Windows, so the picker opens on it.
   video: {...profile.capture, displaySurface: "monitor"},
-  audio: {echoCancellation:false, noiseSuppression:false, autoGainControl:false},
+  // Stereo, so game and music sound keeps its left and right (it is sent as stereo Opus).
+  audio: {echoCancellation:false, noiseSuppression:false, autoGainControl:false, channelCount:{ideal:2}},
   systemAudio: "include",
   selfBrowserSurface: "exclude",
   surfaceSwitching: "include",

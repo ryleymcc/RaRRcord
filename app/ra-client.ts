@@ -36,8 +36,12 @@ export type Preferences = {
   pingSounds:boolean;
   // Unset means "strong", or "off" when an older saved setting had noise turned off.
   suppression?:"strong"|"standard"|"browser"|"off"; voiceGate?:boolean;
+  // Opus bitrate for your microphone. Unset means "high" (64 Kbps).
+  voiceQuality?:"high"|"studio"|"saver";
   // Send call media only through the TURN relay, so other people never see this device's IP address.
   hideIp?:boolean;
+  // Show each person's connection ping next to their name. Unset means shown.
+  showPing?:boolean;
   // Lines spoken on this device when a particular person joins your voice room.
   joinAnnouncements?:{user:string;text:string}[];
 };
@@ -50,7 +54,7 @@ export async function request<T>(path:string, input?:object | FormData):Promise<
   const response=await fetch("/api/ra/"+path, input===undefined ? {cache:"no-store"} : {
     method:"POST",headers:input instanceof FormData?undefined:{"content-type":"application/json"},body:input instanceof FormData?input:JSON.stringify(input),
   });
-  const data=await response.json().catch(()=>({error:"Sites did not return an application response. Check your ChatGPT sign-in."})) as T & {error?:string};
+  const data=await response.json().catch(()=>({error:"RaRRcord received an unexpected response. Please try again."})) as T & {error?:string};
   if (!response.ok || data?.error) throw new RequestError(data?.error || "Request failed.",response.status);
   if (path==="session" && data && typeof data==="object" && response.headers.get("x-rarrcord-realtime")==="1") {
     Object.assign(data,{realtime:true});

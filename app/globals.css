@@ -194,7 +194,7 @@ input[type=file]{max-width:100%}
 .user-area{margin:0 8px 8px;background:var(--float);border:1px solid var(--edge);border-radius:var(--r);box-shadow:0 4px 16px #0006;overflow:hidden}
 .profile{display:flex;align-items:center;gap:8px;padding:8px 6px 8px 8px}
 .profile .avatar{width:32px;height:32px}
-.profile>div,.member summary>span:last-child{display:grid;min-width:0;flex:1}
+.profile>div,.member summary>span:nth-child(2){display:grid;min-width:0;flex:1}
 .profile b,.profile small,.member b,.member small{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .profile>div{line-height:1.2}
 .profile b{font-size:.88rem;font-weight:600}
@@ -673,3 +673,20 @@ kbd{font:600 .78rem var(--font-body);padding:1px 6px;border:1px solid var(--edge
 .music-next{color:var(--muted);font-size:.8rem}
 .music-problem{color:var(--danger)}
 @media (max-width:700px){.music-player{right:12px;bottom:84px}}
+/* Ping: signal bars plus milliseconds, tinted by connection quality. */
+.ping{--ping:var(--green);display:inline-flex;align-items:center;gap:4px;flex:none;padding:2px 6px 2px 5px;border-radius:999px;background:color-mix(in srgb,var(--ping) 14%,transparent);color:var(--ping);font:600 .66rem/1 ui-monospace,SFMono-Regular,Consolas,monospace;font-variant-numeric:tabular-nums;letter-spacing:0;white-space:nowrap;cursor:default}
+.ping.fair{--ping:var(--yellow)}
+.ping.poor{--ping:var(--red)}
+.ping svg{display:block;flex:none;opacity:1}
+.ping rect{fill:currentColor;opacity:.25;transition:opacity .2s}
+.ping rect.on{opacity:1}
+.ping>span{overflow:visible;min-width:0}
+.ping small{margin-left:1px;font:inherit;font-size:.86em;opacity:.75}
+.voice-members li .ping{margin-left:auto}
+.voice-members li .live-tag+.ping{margin-left:0}
+.voice-members li .ping svg{opacity:1}
+.member summary .ping{margin-left:4px}
+.member-group.offline .ping{display:none}
+.tile-label .ping{background:#0006;box-shadow:inset 0 0 0 1px color-mix(in srgb,var(--ping) 35%,transparent)}
+.ping-legend{display:flex;flex-wrap:wrap;align-items:center;gap:6px;line-height:1.5}
+.ping-legend .ping{padding:3px 8px}
