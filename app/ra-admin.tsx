@@ -124,7 +124,6 @@ export default function Admin({space,server,initialTab,initialChannelId,report,r
     </div>}
     {tab==="Settings"&&<AppLogo logo={space.logo??null} act={act} report={report} refresh={async()=>{await Promise.all([update(),refresh()]);}}/>}
     {tab==="Settings"&&<form className="settings-form" onSubmit={e=>void act({action:"settings",...form(e)})}>
-      <label>Maximum upload size (bytes)<input required name="upload" type="number" min={100000} max={20000000} defaultValue={settings.upload??8000000}/></label>
       <label>Community stream bitrate ceiling (Kbps)<input name="bitrate" type="number" min={0} max={4294967} placeholder="No community cap" defaultValue={Number(settings.bitrate)||""}/></label>
       <label>STUN server<input name="stun" placeholder="stun:hostname:3478" defaultValue={settings.stun??""}/></label>
       <p>STUN or a TURN relay can help users on different networks connect. A TURN broker can be configured in Sites using server-only values that issue short-lived credentials.</p><button className="primary">Save settings</button>
@@ -146,7 +145,6 @@ function ServerBackground({server,act,report,refresh}:{server:Server;act:(input:
   const preview=serverBackground({...server,background_fill:fill,background_dim:dim});
   const changed=fill!==saved||dim!==(server.background_dim??60);
   async function upload(file:File){
-    if(file.size>4194304){report("Choose an image up to 4 MB.");return;}
     const body=new FormData();body.set("file",file);body.set("server",server.id);
     setUploading(true);
     try{await request("serverbackground",body);report("Server background updated.");await refresh();}
@@ -181,7 +179,6 @@ function AppLogo({logo,act,report,refresh}:{logo:string|null;act:(input:object)=
   const [uploading,setUploading]=useState(false);
   const input=useRef<HTMLInputElement>(null);
   async function upload(file:File){
-    if(file.size>2097152){report("Choose an image up to 2 MB.");return;}
     const body=new FormData();body.set("file",file);
     setUploading(true);
     try{await request("applogo",body);report("App logo updated.");await refresh();}

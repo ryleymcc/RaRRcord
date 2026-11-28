@@ -152,7 +152,7 @@ test("message changes, private uploads and voice signaling stay inside authorize
   }})),bytes);
   const peer=crypto.randomUUID(), peer2=crypto.randomUUID();
   assert.deepEqual(await member("ice"),{servers:[{urls:"stun:stun.cloudflare.com:3478"}],relay:false});
-  await owner("admin",{input:{action:"settings",bitrate:8000,upload:1000000,stun:"stun:stun.example.test:3478"}});
+  await owner("admin",{input:{action:"settings",bitrate:8000,stun:"stun:stun.example.test:3478"}});
   assert.deepEqual(await member("ice"),{servers:[{urls:"stun:stun.example.test:3478"}],relay:false});
   await member("signal",{input:{channel:"gaming",peer,target:peer2,data:{type:"subscribe",medium:"screen",active:true}},expect:403});
   await member("voice",{input:{action:"join",channel:"gaming",peer}});
@@ -321,13 +321,14 @@ test("voice sidechat persists and shares the room's permissions and polling with
   await member("upload",{input:form,expect:415});
 });
 
-test("uploads need a length and count toward a daily allowance, and read routes are rate limited",async()=>{
+test("large attachments can upload without a length and read routes are rate limited",async()=>{
   const {visitor}=fixture();
   const owner=visitor("limits-owner","owner@example.test");
   await owner("enroll",{input:{username:"limitsowner"}});
-  const png=()=>{const form=new FormData();form.set("channel","general");form.set("file",new File([new Uint8Array([137,80,78,71,13,10,26,10,0,0])],"a.png"));return form;};
-  await owner("upload",{input:png(),noLength:true,expect:411});
-  await owner("upload",{input:png()});
+  const form=new FormData();
+  form.set("channel","general");
+  form.set("file",new File([new Uint8Array(20_000_001)],"large.bin"));
+  await owner("upload",{input:form,noLength:true});
   for(let i=0;i<10;i++)await owner("ice");
   await owner("ice",{expect:429});
 });
@@ -421,9 +422,8 @@ test("only administrators set server backgrounds, fills are validated, and old i
   const image=(file=png())=>{const form=new FormData();form.set("server",server);form.set("file",file);return form;};
   await member("serverbackground",{input:image(),expect:403});
   await owner("serverbackground",{input:image(new File(["not an image"],"bg.txt")),expect:415});
-  await owner("serverbackground",{input:image(new File([new Uint8Array(4194305)],"big.png")),expect:413});
   assert.equal(objects.size,0);
-  await owner("serverbackground",{input:image()});
+  await owner("serverbackground",{input:image(new File([await png().arrayBuffer(),new Uint8Array(4194304)],"big.png"))});
   assert.equal(objects.size,1);
   assert.equal((await listed()).background.length,8);
   // Members of the server can load it; the image itself stays behind the API.
@@ -470,9 +470,8 @@ test("only administrators change the app logo, and every member can see it",asyn
   await member("applogo",{input:logo(),expect:403});
   await member("admin",{input:{action:"app_logo_remove"},expect:403});
   await owner("applogo",{input:logo(new File(["not an image"],"logo.txt")),expect:415});
-  await owner("applogo",{input:logo(new File([new Uint8Array(2097153)],"big.png")),expect:413});
   assert.equal(objects.size,0);
-  await owner("applogo",{input:logo()});
+  await owner("applogo",{input:logo(new File([await png().arrayBuffer(),new Uint8Array(2097152)],"big.png"))});
   assert.equal(objects.size,1);
   const version=(await member("workspace")).logo;
   assert.equal(version.length,8);
@@ -482,7 +481,7 @@ test("only administrators change the app logo, and every member can see it",asyn
   await owner("applogo",{input:logo()});
   assert.equal(objects.size,1);
   assert.notEqual((await owner("workspace")).logo,version);
-  await owner("admin",{input:{action:"settings",upload:8000000,bitrate:0,stun:""}});
+  await owner("admin",{input:{action:"settings",bitrate:0,stun:""}});
   assert.notEqual((await owner("workspace")).logo,null);
   await owner("admin",{input:{action:"app_logo_remove"}});
   assert.equal(objects.size,0);

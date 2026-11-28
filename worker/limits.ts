@@ -21,6 +21,3 @@ export const readLimits: Record<string, number> = {
   session: 60, workspace: 30, history: 60, search: 20, mentions: 60, poll: 200, ice: 10, transport: 10,
   attachment: 600, avatar: 600, applogo: 600, admin: 30,
 };
-
-// Bytes one person may upload per UTC day.
-export const dailyUploadBytes = 500_000_000;
