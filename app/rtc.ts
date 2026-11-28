@@ -1,5 +1,6 @@
 import { request, type Preferences } from "./ra-client";
 import { microphoneConstraints, processVoice, type VoiceProcessor } from "./noise-suppression";
+import { redundantAudioPreferences, streamAudioBitrate, voiceBitrate, withStereoOpus } from "./voice-quality";
 import { meter, prepareMeters, type SpeakingMeter } from "./speaking";
 import { displayMediaOptions, encoderFrameRate, governFrameRate, previewTrack, probeEncoders, screenShareSettings, startGovernor, applyNativeCapture, videoCodecPreferences, type Governor } from "./screen-share";
 export type Participant={uid:string;peer:string;name:string;cam:number;screen:number};
@@ -230,7 +231,7 @@ export class Call {
       link.ignoring=this.peer<link.remote.peer && collision;
       if(link.ignoring){link.candidates=[];return;}
       link.answering=data.value.type==="answer";
-      try{await pc.setRemoteDescription(data.value);}finally{link.answering=false;}
+      try{await pc.setRemoteDescription(this.stereoForStreams(link,data.value));}finally{link.answering=false;}
       for(const candidate of link.candidates.splice(0))await pc.addIceCandidate(candidate).catch(()=>{});
       if(data.value.type==="offer")await this.describe(link);
     }else if(data.type==="ice"||data.type==="candidates"){
@@ -251,6 +252,14 @@ export class Call {
     }
     // "speaking" signals from older tabs are ignored: speaking is measured locally now.
   }
+  // Screen-share sound is music or game audio, so it is sent in stereo. Voice stays mono: a microphone has one channel.
+  private stereoForStreams(link:Link,description:RTCSessionDescriptionInit):RTCSessionDescriptionInit{
+    if(!description.sdp)return description;
+    const audio=new Set(this.local.get("screen")?.getAudioTracks()??[]);
+    if(!audio.size)return description;
+    const mids=new Set(link.pc.getTransceivers().filter(t=>t.mid && t.sender.track && audio.has(t.sender.track)).map(t=>t.mid!));
+    return mids.size?{type:description.type,sdp:withStereoOpus(description.sdp,mids)}:description;
+  }
   private receiving(link:Link,medium:Medium){
     return [...link.incoming].some(([id,stream])=>link.labels[id]===medium&&stream.getTracks().some(t=>t.readyState==="live"));
   }
@@ -265,6 +274,14 @@ export class Call {
     if(stream && link.wanted.has(medium)){
       const senders=stream.getTracks().map(track=>{
         const sender=link.pc.addTrack(track,stream);
+        if(track.kind==="audio" && medium==="voice"){
+          // Redundant audio: a lost voice packet is rebuilt from the next one instead of being concealed.
+          try{
+            const supported=RTCRtpSender.getCapabilities?.("audio")?.codecs??[];
+            const transceiver=link.pc.getTransceivers().find(t=>t.sender===sender);
+            if(supported.length)transceiver?.setCodecPreferences?.(redundantAudioPreferences(supported));
+          }catch{/* older browsers keep their default order */}
+        }
         if(track.kind==="video"){
           const transceiver=link.pc.getTransceivers().find(t=>t.sender===sender);
           const supported=RTCRtpSender.getCapabilities?.("video")?.codecs??[];
@@ -289,13 +306,20 @@ export class Call {
     const viewers=[...this.links.values()].filter(l=>l.senders.get("screen")?.some(s=>s.track?.kind==="video")).length;
     for(const [medium,senders] of link.senders)for(const sender of senders){
       const track=sender.track;
-      if(!track || medium==="voice")continue;
+      if(!track)continue;
       const params=sender.getParameters();
       const encoding=params.encodings?.[0];
       if(!encoding)continue;
-      if(track.kind==="audio"){
+      if(medium==="voice"){
+        // WebRTC sends Opus voice at 32 Kbps unless told otherwise. Voice also goes out first when the
+        // connection is congested, so a busy screen share or camera degrades before speech does.
+        if(encoding.maxBitrate===voiceBitrate(this.prefs) && encoding.priority==="high")continue;
+        encoding.maxBitrate=voiceBitrate(this.prefs);
+        encoding.priority="high";
+        encoding.networkPriority="high";
+      }else if(track.kind==="audio"){
         // Shared game or video sound: give it music-grade Opus instead of the ~32 Kbps voice default.
-        encoding.maxBitrate=128000;
+        encoding.maxBitrate=streamAudioBitrate;
       }else if(medium==="screen"){
         // Always set an explicit ceiling: with none, WebRTC's default for 1080p is a few Mbps,
         // which turns a 144 FPS share into a blurry low-resolution one.

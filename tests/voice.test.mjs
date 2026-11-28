@@ -42,7 +42,11 @@ function fixture(t,{capture,respond}={}){
     RTCPeerConnection:class {
       senders=[];
       restarts=0;
-      addTrack(track,stream){const sender={track,stream};this.senders.push(sender);return sender;}
+      addTrack(track,stream){
+        const sender={track,stream,params:{encodings:[{}]},getParameters(){return structuredClone(this.params);},async setParameters(params){this.params=params;}};
+        this.senders.push(sender);return sender;
+      }
+      getTransceivers(){return [];}
       removeTrack(sender){this.senders=this.senders.filter(item=>item!==sender);}
       restartIce(){this.restarts++;}
       close(){this.closed=true;}
@@ -66,12 +70,14 @@ test("explicit join publishes the selected microphone, preserves mute through IC
   await voice.join("general-voice",prefs,0);
   await settle();
   const call=voice.call;
-  assert.deepEqual(constraints,[{audio:{deviceId:{exact:"usb-mic"},noiseSuppression:false,echoCancellation:true,autoGainControl:false}}]);
+  assert.deepEqual(constraints,[{audio:{deviceId:{exact:"usb-mic"},sampleRate:{ideal:48000},channelCount:{ideal:1},noiseSuppression:false,echoCancellation:true,autoGainControl:false}}]);
   assert.equal(call.microphoneActive,true);
   await call.update([remote],[]);
   const {pc}=call.links.get(remote.peer);
   const track=call.local.get("voice").track;
   assert.deepEqual(pc.senders.map(sender=>sender.track),[track]);
+  // Voice is sent at 64 Kbps and ahead of video, not at WebRTC's 32 Kbps default.
+  assert.deepEqual(pc.senders[0].params.encodings[0],{maxBitrate:64000,priority:"high",networkPriority:"high"});
   assert.equal(track.enabled,true);
   await call.toggleMicrophone();
   pc.iceConnectionState="failed";

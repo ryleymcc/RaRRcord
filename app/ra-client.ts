@@ -36,6 +36,8 @@ export type Preferences = {
   pingSounds:boolean;
   // Unset means "strong", or "off" when an older saved setting had noise turned off.
   suppression?:"strong"|"standard"|"browser"|"off"; voiceGate?:boolean;
+  // Opus bitrate for your microphone. Unset means "high" (64 Kbps).
+  voiceQuality?:"high"|"studio"|"saver";
   // Send call media only through the TURN relay, so other people never see this device's IP address.
   hideIp?:boolean;
   // Lines spoken on this device when a particular person joins your voice room.
