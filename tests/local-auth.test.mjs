@@ -77,3 +77,27 @@ test('local profile never publishes a credential supplied as display name; migra
   assert.equal(sqlite.prepare('SELECT count(*) n FROM sessions').get().n,0);
   assert.equal((await call(env,'session',undefined,session)).status,401);
 });
+
+test('local password change requires the current password and signs out other devices',async()=>{
+  const {sqlite,env}=fixture();
+  const signed=await localAuthRoute(authRequest({action:'register',username:'admin',password,code:env.RARRCORD_OWNER_CODE}),env);
+  const identity=cookies(signed)[0];
+  const enrolled=await call(env,'enroll',{},identity);
+  const session=identity+'; '+cookies(enrolled)[0];
+  const other=cookies(await localAuthRoute(authRequest({action:'login',username:'admin',password}),env))[0];
+  const fresh='a brand new long password';
+  assert.equal((await call(env,'password',{current:'not my password at all',next:fresh},session)).status,403);
+  assert.equal((await call(env,'password',{current:password,next:'short'},session)).status,400);
+  assert.equal((await call(env,'password',{current:password,next:password},session)).status,400);
+  assert.equal((await call(env,'password',{current:password,next:'ADMIN'.padEnd(12,' ')},session)).status,400);
+  assert.equal((await call(env,'password',{next:fresh},session)).status,400);
+  assert.equal((await call(env,'password',{current:password,next:fresh})).status,401);
+  const before=sqlite.prepare('SELECT password_hash FROM local_accounts').get().password_hash;
+  const changed=await call(env,'password',{current:password,next:fresh},session);
+  assert.equal(changed.status,200);
+  assert.notEqual(sqlite.prepare('SELECT password_hash FROM local_accounts').get().password_hash,before);
+  assert.equal((await call(env,'session',undefined,session)).status,200);
+  assert.equal((await call(env,'session',undefined,other)).status,401);
+  assert.equal((await localAuthRoute(authRequest({action:'login',username:'admin',password}),env)).status,401);
+  assert.equal((await localAuthRoute(authRequest({action:'login',username:'admin',password:fresh}),env)).status,303);
+});

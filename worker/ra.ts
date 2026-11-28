@@ -1,5 +1,5 @@
 import { EMAIL_HEADER, ID_HEADER, signOutPath } from "./identity.ts";
-import { localOrigin, localLogout } from "./local-auth.ts";
+import { localOrigin, localLogout, localChangePassword } from "./local-auth.ts";
 import { allow, readLimits } from "./limits.ts";
 import { backgroundPresets } from "../lib/backgrounds.ts";
 import { everyoneMention, mentionsUser } from "../lib/chat-mentions.ts";
@@ -187,6 +187,12 @@ async function route(request:Request, env:Cloudflare.Env):Promise<Response> {
     const response=json({signOut:signOutPath(env)},200,{"set-cookie":cookie("",0)});
     if (env.RARRCORD_AUTH==="local") response.headers.append("set-cookie",await localLogout(request,env));
     return response;
+  }
+  if (path==="password" && write) {
+    if (env.RARRCORD_AUTH!=="local") deny(404,"Passwords are managed by your sign-in provider.");
+    const result=await localChangePassword(request,env,body.current,body.next);
+    if ("error" in result) deny(result.status,result.error);
+    return json({ok:true});
   }
   if (!user || user.state!=="approved" || !live) deny(403,"Your RaRRcord session does not have access.");
   const account=user;
