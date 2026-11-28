@@ -1,5 +1,6 @@
 import { randomBytes, createHash, scryptSync, timingSafeEqual } from "node:crypto";
 import { messageLinkPath, parseMessageQuery } from "../lib/message-links.ts";
+import { everyoneMention } from "../lib/chat-mentions.ts";
 
 const cookieName = "__Host-rarr-local";
 const lifetime = 7 * 86400;
@@ -84,6 +85,7 @@ export async function localAuthRoute(request: Request, env: Cloudflare.Env): Pro
   if (!await allowAttempt(db, "user:" + username, 6, minute)) return form("Too many attempts. Try again in a minute.", 429);
   const account = await db.prepare("SELECT salt,password_hash FROM local_accounts WHERE username=?").bind(username).first<{salt:string;password_hash:string}>();
   if (action === "register") {
+    if (username === everyoneMention) return form("That username is reserved for channel mentions.", 400);
     if (password.trim().normalize("NFKC").toLowerCase() === username) return form("Choose a password different from your username.", 400);
     const code = body.get("code") ?? "";
     const expected = username === owner ? env.RARRCORD_OWNER_CODE : env.RARRCORD_REGISTRATION_CODE;

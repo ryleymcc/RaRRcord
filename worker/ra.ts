@@ -2,7 +2,7 @@ import { EMAIL_HEADER, ID_HEADER, signOutPath } from "./identity.ts";
 import { localOrigin, localLogout } from "./local-auth.ts";
 import { allow, dailyUploadBytes, readLimits } from "./limits.ts";
 import { backgroundPresets } from "../lib/backgrounds.ts";
-import { mentionsUser } from "../lib/chat-mentions.ts";
+import { everyoneMention, mentionsUser } from "../lib/chat-mentions.ts";
 
 type Value = string | number | null;
 type User = { id:string; username:string; name:string; state:string; role:string; status:string; seen:number; avatar:string|null; epoch:number; prefs:string };
@@ -141,6 +141,7 @@ async function route(request:Request, env:Cloudflare.Env):Promise<Response> {
       const name=local ? username : label(body.name ?? username,40);
       if (await nameTaken(db,name,id)) deny(409,"Another member already uses that name.");
       if (!/^[a-z0-9_]+$/.test(username)) deny(400,"Use letters, numbers and underscores.");
+      if (!local && username===everyoneMention) deny(400,"That username is reserved for channel mentions.");
       if (await one("SELECT 1 FROM users WHERE username=? OR lower(name)=?",username,username)) deny(409,"Username already taken.");
       const statements=[
         sql("INSERT OR IGNORE INTO servers(id,name) VALUES('community','Community')"),
@@ -222,6 +223,14 @@ async function route(request:Request, env:Cloudflare.Env):Promise<Response> {
   }));
   const readMessages=async (clause:string, args:Value[], order:string, limit:number)=>
     messageRows((await messageQuery(clause,args,order,limit).all()).results);
+  const mentionPeople=(channel:string)=>all(
+    "SELECT u.id,u.name,u.username,u.avatar IS NOT NULL AS avatar FROM users u JOIN channels c ON c.id=? WHERE u.id<>? AND u.state='approved' AND "+channelAccess("c","u.id","u.role")+" ORDER BY u.name COLLATE NOCASE,u.id",
+    channel,id,
+  );
+  if (path==="mentions" && !write) {
+    const channel=await chan(cid());
+    return json({people:await mentionPeople(channel.id)});
+  }
   if (path==="workspace" && !write) {
     return json({
       // "picture" is only a short version tag for cache busting; the storage key itself stays on the server.
@@ -255,11 +264,7 @@ async function route(request:Request, env:Cloudflare.Env):Promise<Response> {
     const cursor=await one<{id:number}>("SELECT COALESCE(MAX(id),0) id FROM events WHERE channel=?",c.id);
     const rows=await readMessages("m.channel=? AND m.id<? AND m.deleted=0"+(search?" AND instr(lower(m.body),lower(?))>0":"")+(q.has("pinned")?" AND m.pinned=1":""),
       search?[c.id,before,search]:[c.id,before],"m.id DESC",50);
-    const mentionPeople=q.has("mentions")?await all(
-      "SELECT u.id,u.name,u.username,u.avatar IS NOT NULL AS avatar FROM users u JOIN channels c ON c.id=? WHERE u.id<>? AND u.state='approved' AND "+channelAccess("c","u.id","u.role")+" ORDER BY u.name COLLATE NOCASE,u.id",
-      c.id,id,
-    ):undefined;
-    return json({messages:rows.reverse(),cursor:cursor?.id??0,mentionPeople});
+    return json({messages:rows.reverse(),cursor:cursor?.id??0,mentionPeople:q.has("mentions")?await mentionPeople(c.id):undefined});
   }
   if (path==="poll" && !write) {
     const seen=account.seen<now-9000 ? run("UPDATE users SET seen=? WHERE id=?",now,id) : null;
