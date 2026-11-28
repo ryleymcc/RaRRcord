@@ -328,7 +328,7 @@ function Diagnostics({call,latency,errors,socket}:{call:Call|null;latency:number
     <p>A relay requires configured TURN credentials. If peers stay disconnected, try a different network or ask an administrator to check relay configuration.</p>
   </div>;
 }
-const settingsTabs=[["profile","Profile"],["password","Password"],["appearance","Appearance"],["voice","Voice and video"],["screen","Screen share"],["app","Notifications"]] as const;
+const settingsTabs=[["profile","Profile"],["appearance","Appearance"],["voice","Voice and video"],["screen","Screen share"],["app","Notifications"]] as const;
 function UserSettings({person,prefs,limit,save,report,signOut,localAuth}:{localAuth:boolean;person:Person;prefs:Preferences;limit:number;save:(devices:MediaDevicePreferences)=>void;report:(x:string)=>void;signOut:()=>void}){
   const [tab,setTab]=useState<(typeof settingsTabs)[number][0]>("profile");
   const [picture,setPicture]=useState("");
@@ -405,7 +405,7 @@ function UserSettings({person,prefs,limit,save,report,signOut,localAuth}:{localA
       save(devices);
     }catch(e){report((e as Error).message);}
   }}>
-    <nav className="tabs" role="tablist" aria-label="Settings sections">{settingsTabs.filter(([id])=>id!=="password"||localAuth).map(([id,label])=><button type="button" role="tab" key={id} aria-selected={tab===id} className={tab===id?"active":""} onClick={()=>setTab(id)}>{label}</button>)}</nav>
+    <nav className="tabs" role="tablist" aria-label="Settings sections">{settingsTabs.map(([id,label])=><button type="button" role="tab" key={id} aria-selected={tab===id} className={tab===id?"active":""} onClick={()=>setTab(id)}>{label}</button>)}</nav>
     <fieldset hidden={tab!=="profile"}><legend>Profile</legend>{localAuth?<p>Display name: {person.username}</p>:<label>Display name<input autoComplete="off" required maxLength={40} value={name} onChange={e=>setName(e.target.value)}/></label>}
       <label>Status<select value={status} onChange={e=>setStatus(e.target.value)}>{statuses.map(([s,label])=><option value={s} key={s}>{label}</option>)}</select></label>
       <div className="avatar-picker"><span className="avatar-large">{picture?<img src={picture} alt=""/>:<Avatar name={name||person.name} uid={person.id} has={person.avatar}/>}</span>
@@ -418,9 +418,9 @@ function UserSettings({person,prefs,limit,save,report,signOut,localAuth}:{localA
           finally{setUploading(false);}
         }}/>
       </div>
+      <PasswordSettings username={person.username} localAuth={localAuth} report={report}/>
       <button type="button" className="signout" onClick={signOut}>Sign out</button>
     </fieldset>
-    {localAuth&&<PasswordSettings username={person.username} hidden={tab!=="password"} report={report}/>}
     {tab==="appearance"&&<AppearanceSettings compact={form.compact} onCompactChange={compact=>change("compact",compact)}/>}
     <fieldset hidden={tab!=="voice"}><legend>Audio and camera</legend>{device("Microphone","input","audioinput")}{device("Speaker","output","audiooutput")}{device("Camera","camera","videoinput")}
       <label>Speaking sensitivity<input type="range" min={1} max={30} value={form.sensitivity} onChange={e=>change("sensitivity",+e.target.value)}/></label>
