@@ -1,6 +1,6 @@
 import { EMAIL_HEADER, ID_HEADER, signOutPath } from "./identity.ts";
 import { localOrigin, localLogout } from "./local-auth.ts";
-import { allow, dailyUploadBytes, readLimits } from "./limits.ts";
+import { allow, readLimits } from "./limits.ts";
 import { backgroundPresets } from "../lib/backgrounds.ts";
 import { everyoneMention, mentionsUser } from "../lib/chat-mentions.ts";
 import { videoContentType } from "../lib/video-attachments.ts";
@@ -238,7 +238,7 @@ async function route(request:Request, env:Cloudflare.Env):Promise<Response> {
       servers:await all("SELECT s.id,s.name,s.icon,substr(s.picture,1,8) AS picture,substr(s.background,1,8) AS background,s.background_fill,s.background_dim FROM servers s WHERE ?='admin' OR EXISTS (SELECT 1 FROM members WHERE server=s.id AND uid=?) ORDER BY name",account.role,id),
       channels:await all("SELECT c.*, (SELECT COUNT(*) FROM messages m WHERE m.channel=c.id AND m.deleted=0 AND m.uid<>? AND m.id>COALESCE((SELECT mid FROM reads WHERE uid=? AND channel=c.id),0)) unread FROM channels c WHERE "+channelAccess("c")+" ORDER BY position,c.name",id,id,...access),
       people:await all("SELECT u.id,u.name,u.username,u.role,u.avatar IS NOT NULL AS avatar,CASE WHEN u.seen<? THEN 'offline' ELSE u.status END status FROM users u WHERE u.state='approved' AND (u.id=? OR ?='admin' OR EXISTS (SELECT 1 FROM members a JOIN members b ON a.server=b.server WHERE a.uid=? AND b.uid=u.id)) ORDER BY u.name COLLATE NOCASE,u.id",now-25000,id,account.role,id),
-      settings:await all("SELECT key,value FROM settings WHERE key IN ('bitrate','upload','stun')"),
+      settings:await all("SELECT key,value FROM settings WHERE key IN ('bitrate','stun')"),
       // The app logo's version tag; the storage key itself stays on the server.
       logo:(await one<{version:string}>("SELECT substr(value,1,8) AS version FROM settings WHERE key='app_logo'"))?.version??null,
       prefs:JSON.parse(account.prefs),
@@ -450,18 +450,9 @@ async function route(request:Request, env:Cloudflare.Env):Promise<Response> {
     if ((serverImage || path==="applogo") && !admin) deny(403,"Administrator access required.");
     await throttle(path,18);
     if (!env.BUCKET) deny(503,"File storage unavailable.");
-    const config=await one<{value:string}>("SELECT value FROM settings WHERE key='upload'");
-    const limit=path==="serverbackground"?4194304:path!=="upload"?2097152:Math.min(Number(config?.value??8000000),20000000);
-    // Without a length the whole body would be buffered before the size check below.
-    const length=Number(request.headers.get("content-length"));
-    if (!request.headers.has("content-length") || !Number.isSafeInteger(length)) deny(411,"Upload length required.");
-    if (length>limit+30000) deny(413,"File too large.");
-    const today=Math.floor(now/day);
-    const used=await one<{hits:number}>("SELECT hits FROM rate WHERE uid=? AND bucket='bytes' AND minute=?",id,today);
-    if ((used?.hits??0)+length>dailyUploadBytes) deny(413,"Daily upload limit reached. Try again tomorrow.");
     const data=await request.formData();
     const file=data.get("file");
-    if (!file || typeof file==="string" || !file.size || file.size>limit) deny(413,"File missing or too large.");
+    if (!file || typeof file==="string" || !file.size) deny(400,"Choose a non-empty file.");
     const c=path==="upload"?await chan(string(data.get("channel"),64)):null;
     const serverId=serverImage?string(data.get("server"),64):"";
     if (serverImage && !await one("SELECT 1 FROM servers WHERE id=?",serverId)) deny(404,"Server unavailable.");
@@ -480,29 +471,26 @@ async function route(request:Request, env:Cloudflare.Env):Promise<Response> {
     if (media==="image/gif" && !/\.gif$/i.test(filename)) filename=filename.slice(0,176)+".gif";
     const key=token();
     await env.BUCKET.put(key,file.stream(),{httpMetadata:{contentType:media}});
-    // Counts toward today's upload allowance; "minute" holds the day number for this bucket.
-    const tally=sql("INSERT INTO rate(uid,bucket,minute,hits) VALUES(?,'bytes',?,?) ON CONFLICT(uid,bucket) DO UPDATE SET hits=CASE WHEN minute=excluded.minute THEN hits+excluded.hits ELSE excluded.hits END, minute=excluded.minute",id,today,file.size);
     try {
       if (c) await db.batch([
         sql("INSERT INTO messages(channel,uid,body,attachment,filename,reply,created) VALUES(?,?,?,?,?,?,?)",c.id,id,caption,key,filename,reply,now),
         sql("INSERT INTO events(channel,mid,time) VALUES(?,last_insert_rowid(),?)",c.id,now),
         sql("DELETE FROM typing WHERE channel=? AND uid=?",c.id,id),
-        tally,
       ]);
       else if (path==="servericon") {
         const old=await one<{picture:string|null}>("SELECT picture FROM servers WHERE id=?",serverId);
-        await db.batch([sql("UPDATE servers SET picture=? WHERE id=?",key,serverId),sql("INSERT INTO audit(uid,action,detail,time) VALUES(?,?,?,?)",id,"server_picture",serverId,now),tally]);
+        await db.batch([sql("UPDATE servers SET picture=? WHERE id=?",key,serverId),sql("INSERT INTO audit(uid,action,detail,time) VALUES(?,?,?,?)",id,"server_picture",serverId,now)]);
         if (old?.picture) await env.BUCKET.delete(old.picture);
       } else if (path==="applogo") {
         const old=await one<{value:string}>("SELECT value FROM settings WHERE key='app_logo'");
-        await db.batch([sql("INSERT INTO settings(key,value) VALUES('app_logo',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",key),sql("INSERT INTO audit(uid,action,detail,time) VALUES(?,?,?,?)",id,"app_logo","uploaded",now),tally]);
+        await db.batch([sql("INSERT INTO settings(key,value) VALUES('app_logo',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",key),sql("INSERT INTO audit(uid,action,detail,time) VALUES(?,?,?,?)",id,"app_logo","uploaded",now)]);
         if (old?.value) await env.BUCKET.delete(old.value);
       } else if (path==="serverbackground") {
         const old=await one<{background:string|null}>("SELECT background FROM servers WHERE id=?",serverId);
-        await db.batch([sql("UPDATE servers SET background=? WHERE id=?",key,serverId),sql("INSERT INTO audit(uid,action,detail,time) VALUES(?,?,?,?)",id,"server_background",serverId,now),tally]);
+        await db.batch([sql("UPDATE servers SET background=? WHERE id=?",key,serverId),sql("INSERT INTO audit(uid,action,detail,time) VALUES(?,?,?,?)",id,"server_background",serverId,now)]);
         if (old?.background) await env.BUCKET.delete(old.background);
       } else {
-        await db.batch([sql("UPDATE users SET avatar=? WHERE id=?",key,id),tally]);
+        await sql("UPDATE users SET avatar=? WHERE id=?",key,id).run();
         if (account.avatar) await env.BUCKET.delete(account.avatar);
       }
     } catch(error) {
@@ -805,11 +793,11 @@ async function route(request:Request, env:Cloudflare.Env):Promise<Response> {
       invitation=token();
       commands.push(sql("INSERT INTO invites(token,server,expires) VALUES(?,?,?)",await digest(invitation),target||null,now+7*day));
     } else if (action==="settings") {
-      const bitrate=number(body.bitrate), upload=number(body.upload);
+      const bitrate=number(body.bitrate);
       const stun=string(body.stun??"",200,0);
       if (bitrate>4294967 || (bitrate>0 && bitrate<500)) deny(400,"Set a bitrate ceiling of at least 500 Kbps or leave it blank.");
-      if (upload<100000 || upload>20000000 || (stun && !/^stuns?:[a-z0-9.-]+(?::[0-9]+)?$/i.test(stun))) deny(400,"Invalid application settings.");
-      for (const [k,val] of Object.entries({bitrate:String(bitrate),upload:String(upload),stun})) commands.push(sql("INSERT INTO settings(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",k,val));
+      if (stun && !/^stuns?:[a-z0-9.-]+(?::[0-9]+)?$/i.test(stun)) deny(400,"Invalid application settings.");
+      for (const [k,val] of Object.entries({bitrate:String(bitrate),stun})) commands.push(sql("INSERT INTO settings(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",k,val));
     } else deny(400,"Invalid administration action.");
     commands.push(audit(action,target||key));
     await db.batch(commands);
