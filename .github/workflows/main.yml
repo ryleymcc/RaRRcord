@@ -6,50 +6,93 @@ on:
   push:
     branches: [main]
   workflow_dispatch:
+  workflow_call:
 
 permissions:
   contents: read
+
+concurrency:
+  group: validation-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  WRANGLER_SEND_METRICS: "false"
 
 jobs:
   test:
     name: Node.js tests
     runs-on: ubuntu-latest
     timeout-minutes: 10
-
     steps:
-      - name: Check out source
-        uses: actions/checkout@v4
+      - uses: actions/checkout@v4
         with:
           persist-credentials: false
-
-      - name: Set up Node.js
-        uses: actions/setup-node@v4
+      - uses: actions/setup-node@v4
         with:
-          node-version: '22'
-
-      - name: Run tests
-        run: node --experimental-transform-types --test tests/*.test.mjs
+          node-version: "22"
+          cache: npm
+      - run: npm run install:ci
+      - run: npm run format:check
+      - run: npm run lint
+      - run: npm run typecheck
+      - run: npm test
 
   build:
     name: Production build
     runs-on: ubuntu-latest
-    timeout-minutes: 15
-    env:
-      WRANGLER_SEND_METRICS: 'false'
-
+    timeout-minutes: 20
     steps:
-      - name: Check out source
-        uses: actions/checkout@v4
+      - uses: actions/checkout@v4
         with:
           persist-credentials: false
-
-      - name: Set up Node.js
-        uses: actions/setup-node@v4
+      - uses: actions/setup-node@v4
         with:
-          node-version: '22'
+          node-version: "22"
+          cache: npm
+      - run: npm run install:ci
+      - run: npm run build
+      - name: Validate migrations and run real WebSocket integration tests
+        run: npm run test:integration
+      - name: Build the production Docker image
+        run: docker build -f Dockerfile.rarrcord -t rarrcord:websocket-test .
+      - name: Verify startup, migrations, health and an authenticated WebSocket handshake in Docker
+        run: bash scripts/realtime-container-smoke.sh rarrcord:websocket-test
 
-      - name: Install dependencies
-        run: npm run install:ci
-
-      - name: Build application
-        run: npm run build
+  browser:
+    name: Browser tests and screenshots
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+      - run: npm run install:ci
+      - run: npx playwright install --with-deps chromium
+      - run: npm run build
+      - run: npm run test:browser
+      - name: Run a 10-client benchmark
+        if: ${{ !cancelled() }}
+        run: npm run benchmark:realtime -- --clients=10 --rounds=8 --p95=10000 --output=test-results/benchmark
+      - name: Assemble plain-data report
+        if: ${{ always() }}
+        run: node scripts/realtime-ci-summary.mjs
+      - name: Upload screenshots, reports and failure diagnostics
+        if: ${{ always() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: realtime-browser-report
+          retention-days: 14
+          path: |
+            playwright-report/
+            test-results/
+      - name: Upload compact report for the PR comment
+        if: ${{ always() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: realtime-summary
+          retention-days: 7
+          path: test-results/summary/report.json

@@ -1,0 +1,81 @@
+name: Report RaRRcord browser validation
+
+on:
+  workflow_run:
+    workflows: [CI]
+    types: [completed]
+
+permissions:
+  actions: read
+  contents: read
+  pull-requests: write
+
+concurrency:
+  group: report-${{ github.event.workflow_run.head_repository.id }}-${{ github.event.workflow_run.head_branch }}
+  cancel-in-progress: true
+
+jobs:
+  report:
+    if: github.event.workflow_run.event == 'pull_request' && github.event.workflow_run.conclusion != 'cancelled'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/download-artifact@v4
+        continue-on-error: true
+        with:
+          name: realtime-summary
+          path: "${{ runner.temp }}/realtime-summary"
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          run-id: ${{ github.event.workflow_run.id }}
+      - uses: actions/github-script@v7
+        with:
+          script: |
+            const fs = require('node:fs');
+            const path = require('node:path');
+            const run = context.payload.workflow_run;
+            const repo = { owner: context.repo.owner, repo: context.repo.repo };
+            let number = run.pull_requests?.find(pr => pr.base.repo.id === context.payload.repository.id)?.number;
+            if (!number) {
+              const found = await github.rest.repos.listPullRequestsAssociatedWithCommit({ ...repo, commit_sha: run.head_sha });
+              number = found.data.find(pr => pr.base.ref === 'main' &&
+                pr.head.repo?.id === run.head_repository?.id && pr.head.sha === run.head_sha)?.number;
+            }
+            if (!number) return;
+            const { data: pr } = await github.rest.pulls.get({ ...repo, pull_number: number });
+            if (pr.head.sha !== run.head_sha) return;
+            const { data: jobs } = await github.rest.actions.listJobsForWorkflowRun({ ...repo, run_id: run.id });
+            const { data: artifacts } = await github.rest.actions.listWorkflowRunArtifacts({ ...repo, run_id: run.id });
+            const artifact = artifacts.artifacts.find(item => item.name === 'realtime-browser-report' && !item.expired);
+            const report = path.join(process.env.RUNNER_TEMP, 'realtime-summary', 'report.json');
+            let summary;
+            try {
+              if (fs.statSync(report).size <= 8192) summary = JSON.parse(fs.readFileSync(report, 'utf8'));
+            } catch {}
+            const count = value => Number.isSafeInteger(value) && value >= 0 ? String(value) : 'unavailable';
+            const result = ["<!-- rarrcord-realtime-report -->", "### RaRRcord validation", "",
+              "Run result **" + run.conclusion + "**. [View checks](" + run.html_url + ")."];
+            if (summary?.browser) {
+              result.push("", "Browser cases **" + count(summary.browser.passed) + " passed**, **" +
+                count(summary.browser.failed) + " failed**, **" + count(summary.browser.skipped) + " skipped**.");
+            }
+            if (artifact) result.push("", "[Download Playwright screenshots, HTML report, traces and benchmark](" +
+              run.html_url + "/artifacts/" + artifact.id + "). The report contains screenshot previews.");
+            const timings = Array.isArray(summary?.benchmark) ? summary.benchmark.slice(0, 2) : [];
+            for (const row of timings) {
+              if (!row || !["HTTP polling", "WebSocket"].includes(row.transport) ||
+                !Number.isFinite(row.p95) || row.p95 < 0 || row.p95 > 120000) continue;
+              result.push("", row.transport + " delivery P95 **" + row.p95.toFixed(1) + " ms** at " +
+                count(row.clients) + " clients with " + count(row.lost) + " lost and " + count(row.duplicates) + " duplicate deliveries.");
+            }
+            for (const job of jobs.jobs) {
+              if (["failure", "timed_out"].includes(job.conclusion)) {
+                const label = job.name.replace(/[^a-zA-Z0-9 /_-]/g, '').slice(0, 70);
+                result.push("", "Failed check [" + label + "](" + job.html_url + ").");
+              }
+            }
+            const comments = await github.paginate(github.rest.issues.listComments, { ...repo, issue_number: number, per_page: 100 });
+            const existing = comments.find(comment => comment.user?.login === 'github-actions[bot]' &&
+              comment.body?.startsWith("<!-- rarrcord-realtime-report -->"));
+            const body = result.join("\n");
+            if (existing) await github.rest.issues.updateComment({ ...repo, comment_id: existing.id, body });
+            else await github.rest.issues.createComment({ ...repo, issue_number: number, body });

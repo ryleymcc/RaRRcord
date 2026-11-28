@@ -1,0 +1,53 @@
+name: RaRRcord load tests
+
+on:
+  workflow_dispatch:
+    inputs:
+      clients:
+        description: Concurrent test users (10, 25, 50, 100, 250, 500, or custom up to 1000)
+        type: number
+        default: 50
+      mode:
+        description: Transports
+        type: choice
+        options: [both, legacy, websocket]
+        default: websocket
+      workload:
+        description: Workload
+        type: choice
+        options: [chat, fanout, reconnect, idle, typing, slow, rtc, sustained]
+        default: chat
+      rounds:
+        description: Number of messages
+        type: number
+        default: 25
+
+permissions:
+  contents: read
+
+jobs:
+  load:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      WRANGLER_SEND_METRICS: "false"
+      LOAD_CLIENTS: ${{ inputs.clients }}
+      LOAD_WORKLOAD: ${{ inputs.workload }}
+      LOAD_MODE: ${{ inputs.mode }}
+      LOAD_ROUNDS: ${{ inputs.rounds }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+      - run: npm run install:ci
+      - run: npm run build
+      - run: npm run benchmark:realtime -- "--clients=$LOAD_CLIENTS" "--workload=$LOAD_WORKLOAD" "--mode=$LOAD_MODE" "--rounds=$LOAD_ROUNDS" --interval=1000 --idle=2000 --output=work/load
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: rarrcord-load-report
+          path: work/load/

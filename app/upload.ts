@@ -1,13 +1,13 @@
 // Uploads with progress. fetch() can't report upload progress, so this uses XMLHttpRequest.
-export function uploadWithProgress(data:FormData,progress:(fraction:number)=>void):Promise<void>{
+export function uploadWithProgress(data:FormData,progress:(fraction:number)=>void):Promise<{attachment?:string}>{
   return new Promise((resolve,reject)=>{
     const xhr=new XMLHttpRequest();
     xhr.open("POST","/api/ra/upload");
     xhr.upload.onprogress=event=>{if(event.lengthComputable)progress(event.loaded/event.total);};
     xhr.onload=()=>{
-      let body:{error?:string}={};
+      let body:{error?:string;attachment?:string}={};
       try{body=JSON.parse(xhr.responseText);}catch{body={error:"RaRRcord didn't respond. Reload the page, and sign in again if asked."};}
-      if(xhr.status>=200&&xhr.status<300&&!body.error)resolve();
+      if(xhr.status>=200&&xhr.status<300&&!body.error)resolve(body);
       else reject(new Error(body.error||"Upload failed."));
     };
     xhr.onerror=()=>reject(new Error("Failed to fetch"));

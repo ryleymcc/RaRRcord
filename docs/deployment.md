@@ -1,0 +1,17 @@
+# VPS deployment and rollback
+
+The existing Compose service continues to listen on container port 3000 on `proxy-net`. The gateway starts the Worker on container loopback port 3001. Keep port 3001 private and preserve the existing data volume and secrets mount. Apply D1 migrations through `deploy/vps/start.sh`, which applies them before the gateway starts.
+
+Configure the existing HTTPS reverse proxy to forward WebSocket upgrades at `/ws` to the same RaRRcord container. The [Nginx example](../deploy/vps/nginx-websocket.example.conf) shows the HTTP/1.1 upgrade headers and a 75-second upstream timeout. Retain the current domain, certificate, buffering, and HTTP upload size settings. For a proxy that forwards WebSockets automatically, verify that it has the equivalent idle timeout. Production accepts the exact origin `https://rarrcord.api1.ca`. The gateway sends a native Ping every 12 seconds and removes an unresponsive client on the next interval. It drains sockets before Worker shutdown.
+
+The CI workflow validates migrations, starts the production image with temporary storage, and runs an authenticated readiness check using a fixture account. Production deployment uses the existing forced SSH command only after successful main-branch validation. The post-deploy check compares the intended revision's runtime source fingerprint and checks database health. If the VPS starts Compose with `RARRCORD_COMMIT` set, it also checks the exact Git commit. Configure `RARRCORD_SMOKE_COOKIE` with the cookie header value for an approved, restricted account to enable the production application handshake. The smoke check pings the connection without sending chat messages. Without the cookie it verifies the public upgrade path returns the expected 401. Rotate the cookie before the session expires.
+
+The host-side forced command lives outside this repository. To enable exact commit reporting and health-based image rollback, have that command call `sh deploy/vps/deploy-release.sh "$(git rev-parse HEAD)"` from the already validated VPS checkout. The script tags the running image before rebuilding and puts it back if the candidate fails Compose readiness. Keep the existing SSH command and credential installation.
+
+## Rollback
+
+1. For a transport issue, recreate the same release with `RARRCORD_REALTIME=0 docker compose -f compose.rarrcord.yml up -d --no-build --force-recreate rarrcord`. Reload clients so they read the advertised mode again.
+2. For an application regression, retag the saved image with `docker image tag rarrcord:vps-previous rarrcord:vps-local-auth` and recreate the service with `docker compose -f compose.rarrcord.yml up -d --no-build --force-recreate rarrcord`. The previous Compose revision and image may also be used if the rollback tag came from the pre-gateway release. Start a pre-gateway rollback image with `RARRCORD_LEGACY_HEALTHCHECK=1`. For that release, its original health endpoint is `/api/ra/session` and an unauthenticated response is 401.
+3. Recheck the HTTP health endpoint appropriate to the release and verify authentication. Preserve the mounted data volume and the applied migration. The new columns and index are additive and old application queries can continue using the original schema fields.
+
+Preview HTTP health at `/healthz` and the local upgrade path with `bash scripts/realtime-container-smoke.sh rarrcord:websocket-test` after building the image. The setup creates its own storage and auth variables.

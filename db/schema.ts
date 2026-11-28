@@ -28,11 +28,11 @@ export const channelMembers = table("channel_members", { channel: text().notNull
 export const messages = table("messages", {
   id: integer().primaryKey({autoIncrement:true}), channel:text().notNull(), uid:text().notNull(),
   body:text().notNull(), attachment:text(), filename:text(), reply:integer(),
-  created:integer().notNull(), edited:integer(), deleted:integer().notNull().default(0), pinned:integer().notNull().default(0),
-}, t => [index("message_history").on(t.channel,t.id),index("message_attachment").on(t.attachment)]);
+  client_message_id:text(), created:integer().notNull(), edited:integer(), deleted:integer().notNull().default(0), pinned:integer().notNull().default(0),
+}, t => [index("message_history").on(t.channel,t.id),index("message_attachment").on(t.attachment),uniqueIndex("message_client_id").on(t.uid,t.client_message_id)]);
 export const reactions = table("reactions", { mid:integer().notNull(), uid:text().notNull(), emoji:text().notNull() },
   t=>[primaryKey({columns:[t.mid,t.uid,t.emoji]})]);
-export const events = table("events", { id:integer().primaryKey({autoIncrement:true}), channel:text().notNull(), mid:integer().notNull(), time:integer().notNull() },
+export const events = table("events", { id:integer().primaryKey({autoIncrement:true}), channel:text().notNull(), mid:integer().notNull(), time:integer().notNull(), kind:text().notNull().default("message.updated") },
   t=>[index("event_channel").on(t.channel,t.id),index("event_expiry").on(t.time)]);
 export const reads = table("reads", { channel:text().notNull(), uid:text().notNull(), mid:integer().notNull() },
   t=>[primaryKey({columns:[t.channel,t.uid]})]);
@@ -50,3 +50,8 @@ export const audit = table("audit", { id:integer().primaryKey({autoIncrement:tru
 export const settings = table("settings", { key:text().primaryKey(), value:text().notNull() });
 export const rate = table("rate", { uid:text().notNull(), bucket:text().notNull(), minute:integer().notNull(), hits:integer().notNull() }, t=>[uniqueIndex("rate_bucket").on(t.uid,t.bucket)]);
 export const blocks = table("blocks", { uid:text().notNull(), blocked:text().notNull() }, t=>[primaryKey({columns:[t.uid,t.blocked]})]);
+
+export const stagedAttachments = table("staged_attachments", {
+  key:text().primaryKey().notNull(), uid:text().notNull(), channel:text().notNull(),
+  filename:text().notNull(), expires:integer().notNull(),
+}, t=>[index("staged_attachment_expiry").on(t.expires)]);

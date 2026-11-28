@@ -633,3 +633,28 @@ kbd{font:600 .78rem var(--font-body);padding:1px 6px;border:1px solid var(--edge
 ::-webkit-scrollbar{width:8px;height:8px}
 ::-webkit-scrollbar-thumb{background:#ffffff24;border-radius:4px;border:2px solid transparent;background-clip:padding-box}
 ::-webkit-scrollbar-track{background:transparent}
+
+.connection-status {
+  align-items: center;
+  color: var(--muted);
+  display: inline-flex;
+  flex-shrink: 0;
+  font-size: .72rem;
+  gap: .35rem;
+  white-space: nowrap;
+}
+.connection-status i {
+  background-color: currentColor;
+  border-radius: 50%;
+  height: .45rem;
+  width: .45rem;
+}
+.connection-status[data-state="Connected"] i { background-color: #39bb81; }
+.connection-status[data-state="Reconnecting"] i,
+.connection-status[data-state="Synchronizing"] i { background-color: #e6ac55; }
+.pending-message[data-failed="true"] { opacity: 1; }
+.pending-actions { font-size: .75rem; }
+.pending-actions button { text-decoration: underline; }
+@media (max-width: 520px) {
+  .connection-status[data-state="Connected"] { font-size: 0; }
+}

@@ -9,7 +9,10 @@ test("a ping waits for a suspended audio context and falls back from a missing o
   const originalAudioContext=globalThis.AudioContext;
   t.after(()=>{globalThis.AudioContext=originalAudioContext;});
   globalThis.AudioContext=class {
-    constructor(){context=this;}
+    constructor(){
+      // eslint-disable-next-line @typescript-eslint/no-this-alias -- Keep the browser-created fake instance for assertions.
+      context=this;
+    }
     state="running";
     sinkId="old-output";
     currentTime=0;

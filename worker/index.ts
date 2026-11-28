@@ -15,6 +15,15 @@ const worker = {
       return render(await authenticate(request, local), local, ctx);
     }
     const url = new URL(request.url);
+    if (url.pathname === "/healthz") {
+      try {
+        if (!env.DB || !env.BUCKET) return new Response(null, { status: 503 });
+        await env.DB.prepare("SELECT client_message_id FROM messages LIMIT 1").first();
+        return Response.json({ ok: true }, { headers: { "cache-control": "no-store" } });
+      } catch {
+        return new Response(null, { status: 503 });
+      }
+    }
     if (env.RARRCORD_AUTH === "local" && url.pathname === "/signin-with-chatgpt") {
       return secure(await localAuthRoute(request, env), pagePolicy(newNonce(), new URL(localOrigin(env) ?? request.url).host));
     }

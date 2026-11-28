@@ -1,0 +1,483 @@
+{
+  "runs": [
+    {
+      "recordedAt": "2026-11-28T21:55:47.233Z",
+      "node": "v25.7.0",
+      "platform": "win32",
+      "reports": [
+        {
+          "transport": "HTTP polling",
+          "workload": "chat",
+          "clients": 10,
+          "rounds": 8,
+          "elapsedSeconds": 1.6023784999999997,
+          "acknowledgementMs": {
+            "median": 31.15,
+            "p95": 97.84,
+            "p99": 97.84,
+            "max": 97.84
+          },
+          "deliveryMs": {
+            "median": 1174.83,
+            "p95": 1577.26,
+            "p99": 1581.15,
+            "max": 1581.15
+          },
+          "writes": 8,
+          "committed": 8,
+          "throughputPerSecond": 4.992578220439179,
+          "delivered": 40,
+          "expected": 40,
+          "lost": 0,
+          "unexpected": 0,
+          "duplicates": 0,
+          "deliveryFailureRate": 0,
+          "httpPolls": 20,
+          "connectionSuccessRate": null,
+          "gatewayMetrics": null
+        },
+        {
+          "transport": "WebSocket",
+          "workload": "chat",
+          "clients": 10,
+          "rounds": 8,
+          "elapsedSeconds": 0.9071663000000008,
+          "acknowledgementMs": {
+            "median": 33.66,
+            "p95": 35.77,
+            "p99": 35.77,
+            "max": 35.77
+          },
+          "deliveryMs": {
+            "median": 102.49,
+            "p95": 112.93,
+            "p99": 112.94,
+            "max": 112.94
+          },
+          "writes": 8,
+          "committed": 8,
+          "throughputPerSecond": 8.818669741148886,
+          "delivered": 40,
+          "expected": 40,
+          "lost": 0,
+          "unexpected": 0,
+          "duplicates": 0,
+          "deliveryFailureRate": 0,
+          "httpPolls": 0,
+          "connectionSuccessRate": 1,
+          "gatewayMetrics": {
+            "incoming": 19,
+            "outgoing": 206,
+            "incomingBytes": 3471,
+            "outgoingBytes": 56882,
+            "dropped": 0,
+            "heartbeatFailures": 0,
+            "rateLimited": 0,
+            "handshakes": 10,
+            "resumed": 10,
+            "maxQueuedBytes": 1439,
+            "writeMs": 34.36090000000013,
+            "messageWrites": 8,
+            "messageDbOps": 72,
+            "messageDbMs": 1,
+            "deliveryMs": 101,
+            "connections": 10,
+            "users": 10,
+            "subscriptions": 10,
+            "incomingPerSecond": 17.910447761194032,
+            "outgoingPerSecond": 204.97512437810948,
+            "rss": 98541568,
+            "cpuUserMicros": 437000,
+            "cpuSystemMicros": 250000,
+            "eventLoopP95Ms": 31.883263,
+            "queuedBytes": 0
+          }
+        }
+      ]
+    },
+    {
+      "recordedAt": "2026-11-28T21:55:55.663Z",
+      "node": "v25.7.0",
+      "platform": "win32",
+      "reports": [
+        {
+          "transport": "WebSocket",
+          "workload": "chat",
+          "clients": 25,
+          "rounds": 8,
+          "elapsedSeconds": 1.2859599000000008,
+          "acknowledgementMs": {
+            "median": 36.32,
+            "p95": 102.16,
+            "p99": 102.16,
+            "max": 102.16
+          },
+          "deliveryMs": {
+            "median": 188.73,
+            "p95": 244.08,
+            "p99": 244.63,
+            "max": 244.65
+          },
+          "writes": 8,
+          "committed": 8,
+          "throughputPerSecond": 6.221033797399122,
+          "delivered": 100,
+          "expected": 100,
+          "lost": 0,
+          "unexpected": 0,
+          "duplicates": 0,
+          "deliveryFailureRate": 0,
+          "httpPolls": 0,
+          "connectionSuccessRate": 1,
+          "gatewayMetrics": {
+            "incoming": 34,
+            "outgoing": 569,
+            "incomingBytes": 6059,
+            "outgoingBytes": 175664,
+            "dropped": 0,
+            "heartbeatFailures": 0,
+            "rateLimited": 0,
+            "handshakes": 25,
+            "resumed": 25,
+            "maxQueuedBytes": 2249,
+            "writeMs": 100.94500000000016,
+            "messageWrites": 8,
+            "messageDbOps": 72,
+            "messageDbMs": 1,
+            "deliveryMs": 148,
+            "connections": 25,
+            "users": 25,
+            "subscriptions": 25,
+            "incomingPerSecond": 32.96703296703297,
+            "outgoingPerSecond": 464.5354645354646,
+            "rss": 101797888,
+            "cpuUserMicros": 328000,
+            "cpuSystemMicros": 281000,
+            "eventLoopP95Ms": 31.686655,
+            "queuedBytes": 0
+          }
+        }
+      ]
+    },
+    {
+      "recordedAt": "2026-11-28T21:56:05.530Z",
+      "node": "v25.7.0",
+      "platform": "win32",
+      "reports": [
+        {
+          "transport": "WebSocket",
+          "workload": "chat",
+          "clients": 50,
+          "rounds": 8,
+          "elapsedSeconds": 2.8414045999999997,
+          "acknowledgementMs": {
+            "median": 40.88,
+            "p95": 310.85,
+            "p99": 310.85,
+            "max": 310.85
+          },
+          "deliveryMs": {
+            "median": 458.99,
+            "p95": 924.02,
+            "p99": 926.34,
+            "max": 926.37
+          },
+          "writes": 8,
+          "committed": 8,
+          "throughputPerSecond": 2.815508921186374,
+          "delivered": 200,
+          "expected": 200,
+          "lost": 0,
+          "unexpected": 0,
+          "duplicates": 0,
+          "deliveryFailureRate": 0,
+          "httpPolls": 0,
+          "connectionSuccessRate": 1,
+          "gatewayMetrics": {
+            "incoming": 59,
+            "outgoing": 1467,
+            "incomingBytes": 10371,
+            "outgoingBytes": 626841,
+            "dropped": 0,
+            "heartbeatFailures": 0,
+            "rateLimited": 0,
+            "handshakes": 50,
+            "resumed": 50,
+            "maxQueuedBytes": 3343,
+            "writeMs": 310.2993999999999,
+            "messageWrites": 8,
+            "messageDbOps": 72,
+            "messageDbMs": 1,
+            "deliveryMs": 708,
+            "connections": 50,
+            "users": 50,
+            "subscriptions": 50,
+            "incomingPerSecond": 5.964214711729622,
+            "outgoingPerSecond": 650.0994035785288,
+            "rss": 121024512,
+            "cpuUserMicros": 546000,
+            "cpuSystemMicros": 234000,
+            "eventLoopP95Ms": 31.588351,
+            "queuedBytes": 0
+          }
+        }
+      ]
+    },
+    {
+      "recordedAt": "2026-11-28T22:00:37.875Z",
+      "node": "v25.7.0",
+      "platform": "win32",
+      "reports": [
+        {
+          "transport": "WebSocket",
+          "workload": "chat",
+          "clients": 100,
+          "rounds": 8,
+          "elapsedSeconds": 5.2365463,
+          "acknowledgementMs": {
+            "median": 34.06,
+            "p95": 569.87,
+            "p99": 569.87,
+            "max": 569.87
+          },
+          "deliveryMs": {
+            "median": 717.84,
+            "p95": 1410.97,
+            "p99": 1584.48,
+            "max": 1586.67
+          },
+          "writes": 8,
+          "committed": 8,
+          "throughputPerSecond": 1.527724485124862,
+          "delivered": 400,
+          "expected": 400,
+          "lost": 0,
+          "unexpected": 0,
+          "duplicates": 0,
+          "deliveryFailureRate": 0,
+          "httpPolls": 0,
+          "connectionSuccessRate": 1,
+          "gatewayMetrics": {
+            "incoming": 109,
+            "outgoing": 4244,
+            "incomingBytes": 18996,
+            "outgoingBytes": 2715304,
+            "dropped": 0,
+            "heartbeatFailures": 0,
+            "rateLimited": 0,
+            "handshakes": 100,
+            "resumed": 100,
+            "maxQueuedBytes": 5626,
+            "writeMs": 569.6426000000001,
+            "messageWrites": 8,
+            "messageDbOps": 72,
+            "messageDbMs": 1,
+            "deliveryMs": 1176,
+            "connections": 100,
+            "users": 100,
+            "subscriptions": 100,
+            "incomingPerSecond": 0,
+            "outgoingPerSecond": 279.4411177644711,
+            "rss": 151588864,
+            "cpuUserMicros": 937000,
+            "cpuSystemMicros": 375000,
+            "eventLoopP95Ms": 31.227903,
+            "queuedBytes": 0
+          }
+        }
+      ]
+    },
+    {
+      "recordedAt": "2026-11-28T21:56:42.796Z",
+      "node": "v25.7.0",
+      "platform": "win32",
+      "reports": [
+        {
+          "transport": "WebSocket",
+          "workload": "chat",
+          "clients": 250,
+          "rounds": 8,
+          "elapsedSeconds": 21.3889732,
+          "acknowledgementMs": {
+            "median": 42.31,
+            "p95": 1258.07,
+            "p99": 1258.07,
+            "max": 1258.07
+          },
+          "deliveryMs": {
+            "median": 1415.62,
+            "p95": 3650.88,
+            "p99": 3865.91,
+            "max": 3868.02
+          },
+          "writes": 8,
+          "committed": 8,
+          "throughputPerSecond": 0.3740244996894007,
+          "delivered": 1000,
+          "expected": 1000,
+          "lost": 0,
+          "unexpected": 0,
+          "duplicates": 0,
+          "deliveryFailureRate": 0,
+          "httpPolls": 0,
+          "connectionSuccessRate": 1,
+          "gatewayMetrics": {
+            "incoming": 259,
+            "outgoing": 21219,
+            "incomingBytes": 44871,
+            "outgoingBytes": 30220951,
+            "dropped": 0,
+            "heartbeatFailures": 0,
+            "rateLimited": 0,
+            "handshakes": 250,
+            "resumed": 250,
+            "maxQueuedBytes": 12358,
+            "writeMs": 1257.8774999999987,
+            "messageWrites": 8,
+            "messageDbOps": 72,
+            "messageDbMs": 1,
+            "deliveryMs": 2654,
+            "connections": 250,
+            "users": 250,
+            "subscriptions": 250,
+            "incomingPerSecond": 0,
+            "outgoingPerSecond": 328,
+            "rss": 186753024,
+            "cpuUserMicros": 2906000,
+            "cpuSystemMicros": 1406000,
+            "eventLoopP95Ms": 30.572543,
+            "queuedBytes": 0
+          }
+        }
+      ]
+    },
+    {
+      "recordedAt": "2026-11-28T21:58:15.510Z",
+      "node": "v25.7.0",
+      "platform": "win32",
+      "reports": [
+        {
+          "transport": "WebSocket",
+          "workload": "chat",
+          "clients": 500,
+          "rounds": 8,
+          "elapsedSeconds": 84.94232360000001,
+          "acknowledgementMs": {
+            "median": 88.5,
+            "p95": 2607.84,
+            "p99": 2607.84,
+            "max": 2607.84
+          },
+          "deliveryMs": {
+            "median": 2805.71,
+            "p95": 7618.43,
+            "p99": 7778.91,
+            "max": 8116.92
+          },
+          "writes": 8,
+          "committed": 8,
+          "throughputPerSecond": 0.0941815535641881,
+          "delivered": 2000,
+          "expected": 2000,
+          "lost": 0,
+          "unexpected": 0,
+          "duplicates": 0,
+          "deliveryFailureRate": 0,
+          "httpPolls": 0,
+          "connectionSuccessRate": 1,
+          "gatewayMetrics": {
+            "incoming": 509,
+            "outgoing": 77318,
+            "incomingBytes": 87996,
+            "outgoingBytes": 197142387,
+            "dropped": 0,
+            "heartbeatFailures": 0,
+            "rateLimited": 0,
+            "handshakes": 500,
+            "resumed": 500,
+            "maxQueuedBytes": 23271,
+            "writeMs": 2607.6682,
+            "messageWrites": 8,
+            "messageDbOps": 72,
+            "messageDbMs": 1,
+            "deliveryMs": 5617,
+            "connections": 500,
+            "users": 500,
+            "subscriptions": 500,
+            "incomingPerSecond": 0,
+            "outgoingPerSecond": 323.3532934131737,
+            "rss": 247242752,
+            "cpuUserMicros": 10218000,
+            "cpuSystemMicros": 3750000,
+            "eventLoopP95Ms": 29.425663,
+            "queuedBytes": 0
+          }
+        }
+      ]
+    },
+    {
+      "recordedAt": "2026-11-28T22:00:46.839Z",
+      "node": "v25.7.0",
+      "platform": "win32",
+      "reports": [
+        {
+          "transport": "WebSocket",
+          "workload": "slow",
+          "clients": 10,
+          "rounds": 40,
+          "elapsedSeconds": 1.9420302,
+          "acknowledgementMs": {
+            "median": 44.55,
+            "p95": 50.21,
+            "p99": 50.88,
+            "max": 50.88
+          },
+          "deliveryMs": {
+            "median": 127.16,
+            "p95": 822.01,
+            "p99": 1507.8,
+            "max": 1665.9
+          },
+          "writes": 40,
+          "committed": 40,
+          "throughputPerSecond": 20.597002044561407,
+          "delivered": 200,
+          "expected": 200,
+          "lost": 0,
+          "unexpected": 0,
+          "duplicates": 0,
+          "deliveryFailureRate": 0,
+          "httpPolls": 0,
+          "connectionSuccessRate": 1,
+          "gatewayMetrics": {
+            "incoming": 51,
+            "outgoing": 459,
+            "incomingBytes": 314119,
+            "outgoingBytes": 1681364,
+            "dropped": 0,
+            "heartbeatFailures": 0,
+            "rateLimited": 0,
+            "handshakes": 10,
+            "resumed": 10,
+            "maxQueuedBytes": 24320,
+            "writeMs": 40.53150000000005,
+            "messageWrites": 40,
+            "messageDbOps": 360,
+            "messageDbMs": 1,
+            "deliveryMs": 104,
+            "connections": 10,
+            "users": 10,
+            "subscriptions": 10,
+            "incomingPerSecond": 23.952095808383234,
+            "outgoingPerSecond": 203.59281437125748,
+            "rss": 109105152,
+            "cpuUserMicros": 468000,
+            "cpuSystemMicros": 234000,
+            "eventLoopP95Ms": 31.719423,
+            "queuedBytes": 0
+          }
+        }
+      ]
+    }
+  ]
+}

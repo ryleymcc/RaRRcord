@@ -1,0 +1,2 @@
+/deploy/vps/*.sh text eol=lf
+/scripts/realtime-container-smoke.sh text eol=lf

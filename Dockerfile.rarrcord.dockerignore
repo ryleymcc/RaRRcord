@@ -9,3 +9,9 @@ dist
 .dev.vars*
 **/.env*
 **/.dev.vars*
+
+work
+outputs
+playwright-report
+test-results
+.release-id

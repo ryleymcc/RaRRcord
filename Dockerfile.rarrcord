@@ -7,6 +7,6 @@ ENV NODE_OPTIONS=--max-old-space-size=1536 WRANGLER_SEND_METRICS=false
 RUN npm run install:ci
 RUN node --experimental-transform-types --test tests/*.test.mjs
 RUN npm run build
-RUN node deploy/vps/configure.mjs
+RUN node deploy/vps/configure.mjs && node deploy/vps/release-id.mjs > .release-id
 EXPOSE 3000
 CMD ["sh", "deploy/vps/start.sh"]

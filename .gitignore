@@ -43,3 +43,7 @@ yarn-error.log*
 
 # OS metadata
 .DS_Store
+
+.release-id
+/playwright-report/
+/test-results/
