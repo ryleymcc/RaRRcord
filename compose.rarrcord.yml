@@ -7,6 +7,11 @@ services:
     container_name: rarrcord
     restart: unless-stopped
     init: true
+    stop_grace_period: 20s
+    environment:
+      RARRCORD_REALTIME: "${RARRCORD_REALTIME:-1}"
+      RARRCORD_COMMIT: "${RARRCORD_COMMIT:-}"
+      RARRCORD_LEGACY_HEALTHCHECK: "${RARRCORD_LEGACY_HEALTHCHECK:-0}"
     mem_limit: 1g
     cpus: 2
     security_opt:
@@ -19,7 +24,7 @@ services:
     networks:
       - proxy-net
     healthcheck:
-      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3000/api/ra/session').then(r=>{if(r.status!==401)process.exit(1)}).catch(()=>process.exit(1))"]
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3000/healthz').then(async r=>{if(r.ok)return;if(process.env.RARRCORD_LEGACY_HEALTHCHECK==='1'&&(await fetch('http://127.0.0.1:3000/api/ra/session')).status===401)return;process.exit(1)}).catch(()=>process.exit(1))"]
       interval: 30s
       timeout: 10s
       retries: 3

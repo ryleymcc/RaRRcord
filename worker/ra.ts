@@ -13,6 +13,7 @@ type Input = Record<string, unknown>;
 
 const day = 86400000;
 const lease = 16000;
+const socketLease = 45000;
 const movedPeer = (peer:string) => "moved:"+peer;
 // "45 seconds", "90 minutes", "1 hour", "36 hours", "2 days": the largest unit that is either
 // exact or at least two of it. Keep in step with timeLeft in app/moderate-member.tsx.
@@ -80,7 +81,7 @@ export async function api(request:Request, env:Cloudflare.Env):Promise<Response>
     return await route(request,env);
   } catch (error) {
     if (error instanceof Problem) return json({error:error.message},error.status);
-    console.error("RaRRcord API failure", error instanceof Error ? error.message : "unknown error");
+    console.error(JSON.stringify({event:"api.failure",error:error instanceof Error?error.name:"UnknownError"}));
     return json({error:"The Site could not complete this request."},500);
   }
 }
@@ -103,11 +104,15 @@ async function route(request:Request, env:Cloudflare.Env):Promise<Response> {
   const db=env.DB;
   if (!db) deny(503,"Database binding unavailable.");
   const sql=(query:string,...values:Value[])=>db.prepare(query).bind(...values);
-  const run=(query:string,...values:Value[])=>sql(query,...values).run();
-  const one=<T>(query:string,...values:Value[])=>sql(query,...values).first<T>();
-  const all=async <T>(query:string,...values:Value[])=>(await sql(query,...values).all<T>()).results;
+  let dbOps=0;
+  const run=(query:string,...values:Value[])=>{dbOps++;return sql(query,...values).run();};
+  const one=<T>(query:string,...values:Value[])=>{dbOps++;return sql(query,...values).first<T>();};
+  const all=async <T>(query:string,...values:Value[])=>{dbOps++;return (await sql(query,...values).all<T>()).results;};
   // Runs several statements in one round trip and returns each one's rows.
-  const many=async (statements:D1PreparedStatement[])=>(await db.batch(statements)).map(result=>result.results as Record<string,unknown>[]);
+  const many=async (statements:D1PreparedStatement[])=>{
+    dbOps+=statements.length;
+    return (await db.batch(statements)).map(result=>result.results as Record<string,unknown>[]);
+  };
   const rawSession=(request.headers.get("cookie")??"").match(/(?:^|;\s*)__Host-rarr=([a-f0-9]{64})(?:;|$)/)?.[1];
   const sessionKey=rawSession ? await digest(rawSession) : "";
   // One round trip for the account and whether this request's session is still live.
@@ -211,7 +216,8 @@ async function route(request:Request, env:Cloudflare.Env):Promise<Response> {
     const row=await one<{hits:number}>("INSERT INTO rate(uid,bucket,minute,hits) VALUES(?,?,?,1) ON CONFLICT(uid,bucket) DO UPDATE SET hits=CASE WHEN minute=excluded.minute THEN hits+1 ELSE 1 END, minute=excluded.minute RETURNING hits",id,bucket,minute);
     if (!row || row.hits>limit) deny(429,"Please slow down.");
   };
-  const changed=(channel:string, mid:number)=>sql("INSERT INTO events(channel,mid,time) VALUES(?,?,?)",channel,mid,now);
+  const changed=(channel:string, mid:number, kind="message.updated")=>sql("INSERT INTO events(channel,mid,time,kind) VALUES(?,?,?,?)",channel,mid,now,kind);
+  const chatChanged=(channel:string,create=false)=>({"x-rarrcord-chat":channel,...(create?{"x-rarrcord-created":"1"}:{})});
   const messageQuery=(clause:string, args:Value[], order:string, limit:number)=>
     sql(`SELECT m.*,u.name,u.username,u.avatar IS NOT NULL AS has_avatar,
       (SELECT json_group_object(emoji,count) FROM (SELECT emoji,COUNT(*) count FROM reactions WHERE mid=m.id GROUP BY emoji)) AS reactions,
@@ -228,6 +234,17 @@ async function route(request:Request, env:Cloudflare.Env):Promise<Response> {
     "SELECT u.id,u.name,u.username,u.avatar IS NOT NULL AS avatar FROM users u JOIN channels c ON c.id=? WHERE u.id<>? AND u.state='approved' AND "+channelAccess("c","u.id","u.role")+" ORDER BY u.name COLLATE NOCASE,u.id",
     channel,id,
   );
+  const directMessages=async (connected:boolean)=>{
+    const status=connected?"CASE WHEN u.state<>'approved' THEN 'offline' ELSE u.status END":"CASE WHEN u.seen<? OR u.state<>'approved' THEN 'offline' ELSE u.status END";
+    const rows=await all<Channel & {participants:string}>(`SELECT c.*, COALESCE(r.mid,0) readThrough,
+      (SELECT COUNT(*) FROM messages m WHERE m.channel=c.id AND m.id>COALESCE(r.mid,0) AND m.deleted=0 AND m.uid<>?) unread,
+      COALESCE((SELECT MAX(m.id) FROM messages m WHERE m.channel=c.id AND m.deleted=0),0) lastMessage,
+      (SELECT json_group_array(json_object('id',u.id,'name',u.name,'username',u.username,'avatar',u.avatar IS NOT NULL,'status',${status}))
+        FROM channel_members cm JOIN users u ON u.id=cm.uid WHERE cm.channel=c.id AND cm.uid<>?) participants
+      FROM channels c JOIN channel_members own ON own.channel=c.id AND own.uid=?
+      LEFT JOIN reads r ON r.channel=c.id AND r.uid=own.uid WHERE c.kind='dm' ORDER BY lastMessage DESC,c.name,c.id`,id,...(connected?[]:[now-25000]),id,id);
+    return rows.map(row=>({...row,participants:JSON.parse(row.participants)}));
+  };
   if (path==="mentions" && !write) {
     const channel=await chan(cid());
     return json({people:await mentionPeople(channel.id)});
@@ -267,14 +284,35 @@ async function route(request:Request, env:Cloudflare.Env):Promise<Response> {
       search?[c.id,before,search]:[c.id,before],"m.id DESC",50);
     return json({messages:rows.reverse(),cursor:cursor?.id??0,mentionPeople:q.has("mentions")?await mentionPeople(c.id):undefined});
   }
-  if (path==="poll" && !write) {
-    const seen=account.seen<now-9000 ? run("UPDATE users SET seen=? WHERE id=?",now,id) : null;
+  if (path==="realtime-access" && !write) {
+    const channel=await chan(cid());
+    if(q.has("typing"))await checkMessageTarget(channel,null);
+    return json({name:account.name});
+  }
+  if ((path==="poll" || path==="realtime") && !write) {
+    const realtime=path==="realtime";
+    const seen=!realtime && account.seen<now-9000 ? run("UPDATE users SET seen=? WHERE id=?",now,id) : null;
     const result:Record<string,unknown>={};
     // The chat and voice halves are independent, so they run side by side, each in as few round trips as possible.
     const chat=async ()=>{
       if (!q.has("channel")) return;
       const c=await chan(cid());
       const after=number(q.get("after"));
+      if(realtime){
+        const pageSize=20;
+        const [anchor,events,messages]=await many([
+          sql("SELECT 1 AS valid FROM events WHERE channel=? AND id=?",c.id,after),
+          sql("SELECT id,mid,kind,time FROM events WHERE channel=? AND id>? ORDER BY id LIMIT ?",c.id,after,pageSize),
+          messageQuery("m.channel=? AND m.id IN (SELECT mid FROM events WHERE channel=? AND id>? ORDER BY id LIMIT ?)",[c.id,c.id,after,pageSize],"m.id",pageSize),
+        ]);
+        if(after && !anchor.length){result.resync=true;return;}
+        const latest=new Map(events.map(event=>[event.mid,event]));
+        const rows=new Map(messageRows(messages).map(row=>[(row as Record<string,unknown>).id,row]));
+        result.changes=events.filter(event=>latest.get(event.mid)===event && rows.has(event.mid)).map(event=>({...event,message:rows.get(event.mid)}));
+        result.cursor=events.at(-1)?.id??after;
+        result.more=events.length===pageSize;
+        return;
+      }
       const [events,messages,typing]=await many([
         sql("SELECT id,mid FROM events WHERE channel=? AND id>? ORDER BY id LIMIT 95",c.id,after),
         messageQuery("m.channel=? AND m.id IN (SELECT mid FROM events WHERE channel=? AND id>? ORDER BY id LIMIT 95)",[c.id,c.id,after],"m.id",120),
@@ -298,6 +336,7 @@ async function route(request:Request, env:Cloudflare.Env):Promise<Response> {
         LEFT JOIN messages p ON p.id=m.reply AND p.channel=m.channel AND p.deleted=0
         WHERE m.id>? AND m.uid<>? AND m.deleted=0 AND `+channelAccess("c")+" ORDER BY m.id LIMIT 100",after,id,...access)]);
       result.noticeCursor=Math.max(after,Number(rows.length===100?rows.at(-1)?.id:high[0]?.id));
+      if(realtime)result.moreNotices=rows.length===100;
       result.notices=rows.flatMap(row=>{
         const mentioned=mentionsUser(row.body as string,account.username);
         if(!mentioned&&row.reply_uid!==id)return [];
@@ -309,21 +348,28 @@ async function route(request:Request, env:Cloudflare.Env):Promise<Response> {
       const peer=string(q.get("peer"),64);
       // Only a room this account may still enter counts as joined.
       // A moved peer (see "move") still finds its row, under the new room, until it rejoins there.
-      const room=await one<Voice>("SELECT v.* FROM voice v JOIN channels c ON c.id=v.channel AND c.kind='voice' WHERE v.uid=? AND (v.peer=? OR v.peer=?) AND v.expires>? AND "+channelAccess("c"),id,peer,movedPeer(peer),now,...access);
+      const room=await one<Voice>("SELECT v.* FROM voice v JOIN channels c ON c.id=v.channel AND c.kind='voice' WHERE v.uid=? AND (v.peer=? OR v.peer=?) AND "+channelAccess("c")+" AND NOT EXISTS (SELECT 1 FROM members m WHERE m.uid=v.uid AND m.server=c.server AND m.timeout>?)",id,peer,movedPeer(peer),...access,now);
       result.voice=null;
       if (!room) return;
+      if (room.expires<=now){if(realtime && room.peer===peer)result.expired=true;return;}
       // A moderator may have moved this person; the client follows when this differs from its room.
       result.room=room.channel;
       if (room.peer!==peer) { result.voice=[]; result.moved=true; return; }
       const statements=[
         // A just-joined sender must be visible in the roster for its signal to be processed.
-        sql("SELECT id,sender,data FROM signals WHERE channel=? AND recipient=? AND id>? AND expires>? ORDER BY id LIMIT 100",room.channel,peer,number(q.get("signal")),now),
+        sql("SELECT id,sender,data FROM signals WHERE channel=? AND recipient=? AND id>? AND expires>? ORDER BY id LIMIT ?",room.channel,peer,number(q.get("signal")),now,realtime?12:100),
         sql("SELECT v.peer,v.uid,v.cam,v.screen,u.name FROM voice v JOIN users u ON v.uid=u.id JOIN channels c ON v.channel=c.id WHERE v.channel=? AND v.expires>? AND v.peer NOT LIKE 'moved:%' AND u.state='approved' AND "+channelAccess("c").replace("ca.uid=?","ca.uid=v.uid").replace("?='admin'","u.role='admin'").replace("ma.uid=?","ma.uid=v.uid")+" AND NOT EXISTS (SELECT 1 FROM blocks b WHERE (b.uid=? AND b.blocked=v.uid) OR (b.uid=v.uid AND b.blocked=?)) ORDER BY v.joined,u.name COLLATE NOCASE,v.uid",room.channel,now,id,id),
       ];
       // The lease lasts 16 s; renewing once it is under 10 s saves a write on most polls.
-      if (room.expires-now<lease-6000) statements.push(sql("UPDATE voice SET expires=? WHERE uid=? AND peer=?",now+lease,id,peer));
+      const lifetime=realtime?socketLease:lease;
+      if ((!realtime||q.has("renew")) && room.expires-now<lifetime-6000) statements.push(sql("UPDATE voice SET expires=? WHERE uid=? AND peer=?",now+lifetime,id,peer));
       const [signals,roster]=await many(statements);
-      result.signals=signals;
+      const active=new Set(roster.map(row=>row.peer));
+      result.signals=signals.filter(row=>active.has(row.sender));
+      if(realtime){
+        result.signalCursor=signals.at(-1)?.id??number(q.get("signal"));
+        result.moreSignals=signals.length===12;
+      }
       result.voice=roster;
     };
     const rooms=async ()=>{
@@ -331,19 +377,19 @@ async function route(request:Request, env:Cloudflare.Env):Promise<Response> {
       // Everyone currently in a voice room this viewer can see, for the channel sidebar.
       result.rooms=await all("SELECT v.channel,v.uid,u.name,u.avatar IS NOT NULL AS has_avatar,v.cam,v.screen,v.joined FROM voice v JOIN users u ON v.uid=u.id JOIN channels c ON v.channel=c.id WHERE v.expires>? AND u.state='approved' AND c.kind='voice' AND "+channelAccess("c")+" AND "+channelAccess("c").replace("ca.uid=?","ca.uid=v.uid").replace("?='admin'","u.role='admin'").replace("ma.uid=?","ma.uid=v.uid")+" AND NOT EXISTS (SELECT 1 FROM blocks b WHERE (b.uid=? AND b.blocked=v.uid) OR (b.uid=v.uid AND b.blocked=?)) ORDER BY v.joined,u.name COLLATE NOCASE,v.uid",now,...access,id,id);
     };
-    const directMessages=async ()=>{
-      if (!q.has("dms")) return;
-      const rows=await all<Channel & {participants:string}>(`SELECT c.*, COALESCE(r.mid,0) readThrough,
-        (SELECT COUNT(*) FROM messages m WHERE m.channel=c.id AND m.id>COALESCE(r.mid,0) AND m.deleted=0 AND m.uid<>?) unread,
-        COALESCE((SELECT MAX(m.id) FROM messages m WHERE m.channel=c.id AND m.deleted=0),0) lastMessage,
-        (SELECT json_group_array(json_object('id',u.id,'name',u.name,'username',u.username,'avatar',u.avatar IS NOT NULL,
-          'status',CASE WHEN u.seen<? OR u.state<>'approved' THEN 'offline' ELSE u.status END))
-          FROM channel_members cm JOIN users u ON u.id=cm.uid WHERE cm.channel=c.id AND cm.uid<>?) participants
-        FROM channels c JOIN channel_members own ON own.channel=c.id AND own.uid=?
-        LEFT JOIN reads r ON r.channel=c.id AND r.uid=own.uid WHERE c.kind='dm' ORDER BY lastMessage DESC,c.name,c.id`,id,now-25000,id,id);
-      result.directMessages=rows.map(row=>({...row,participants:JSON.parse(row.participants)}));
+    const inbox=async ()=>{
+      if(q.has("dms"))result.directMessages=await directMessages(realtime);
     };
-    await Promise.all([seen,chat(),call(),rooms(),notices(),directMessages()]);
+    const people=async ()=>{
+      if(!q.has("people"))return;
+      result.people=await all("SELECT DISTINCT u.id,u.status FROM users u WHERE u.state='approved' AND (u.id=? OR ?='admin' OR EXISTS (SELECT 1 FROM members a JOIN members b ON a.server=b.server WHERE a.uid=? AND b.uid=u.id) OR EXISTS (SELECT 1 FROM channel_members a JOIN channels c ON c.id=a.channel AND c.kind='dm' JOIN channel_members b ON b.channel=c.id WHERE a.uid=? AND b.uid=u.id)) ORDER BY u.id",id,account.role,id,id);
+    };
+    const activity=async ()=>{
+      if(!q.has("activity"))return;
+      result.servers=(await all<{id:string}>("SELECT id FROM servers s WHERE ?=\'admin\' OR EXISTS (SELECT 1 FROM members m WHERE m.server=s.id AND m.uid=?)",account.role,id)).map(server=>server.id);
+      result.channels=await all("SELECT c.id, (SELECT COUNT(*) FROM messages m WHERE m.channel=c.id AND m.deleted=0 AND m.uid<>? AND m.id>COALESCE((SELECT mid FROM reads WHERE uid=? AND channel=c.id),0)) unread FROM channels c WHERE "+channelAccess("c"),id,id,...access);
+    };
+    await Promise.all([seen,chat(),call(),rooms(),notices(),inbox(),people(),activity()]);
     return json(result);
   }
   if (path==="ice" && !write) {
@@ -472,6 +518,7 @@ async function route(request:Request, env:Cloudflare.Env):Promise<Response> {
     const caption=gif?string(data.get("text")??"",8000,0):"";
     const reply=c && data.has("reply")?number(data.get("reply")):null;
     if (c) await checkMessageTarget(c,reply);
+    const stage=c && data.get("stage")==="1";
     let filename=file.name.replace(/[\u0000-\u001f\u007f]/g,"").slice(0,180)||"attachment";
     const head=new Uint8Array(await file.slice(0,16).arrayBuffer());
     const ascii=String.fromCharCode(...head);
@@ -484,9 +531,22 @@ async function route(request:Request, env:Cloudflare.Env):Promise<Response> {
     const key=token();
     await env.BUCKET.put(key,file.stream(),{httpMetadata:{contentType:media}});
     try {
+      if(stage && c){
+        const expired=await all<{key:string}>("SELECT key FROM staged_attachments WHERE expires<=? LIMIT 100",now);
+        if(expired.length){
+          const keys=expired.map(row=>row.key);
+          try {
+            await env.BUCKET.delete(keys);
+            await run("DELETE FROM staged_attachments WHERE key IN (SELECT value FROM json_each(?)) AND expires<=?",JSON.stringify(keys),now);
+          }catch{console.warn("RaRRcord expired attachment cleanup failed");}
+        }
+        const staged=await one("INSERT INTO staged_attachments(key,uid,channel,filename,expires) SELECT ?,?,?,?,? WHERE (SELECT COUNT(*) FROM staged_attachments WHERE uid=? AND expires>?)<32 RETURNING key",key,id,c.id,filename,now+day,id,now);
+        if(!staged)deny(429,"Finish sending some pending attachments before uploading more.");
+        return json({attachment:key});
+      }
       if (c) await db.batch([
         sql("INSERT INTO messages(channel,uid,body,attachment,filename,reply,created) VALUES(?,?,?,?,?,?,?)",c.id,id,caption,key,filename,reply,now),
-        sql("INSERT INTO events(channel,mid,time) VALUES(?,last_insert_rowid(),?)",c.id,now),
+        sql("INSERT INTO events(channel,mid,time,kind) VALUES(?,last_insert_rowid(),?,'message.created')",c.id,now),
         sql("DELETE FROM typing WHERE channel=? AND uid=?",c.id,id),
       ]);
       else if (path==="servericon") {
@@ -509,23 +569,49 @@ async function route(request:Request, env:Cloudflare.Env):Promise<Response> {
       await env.BUCKET.delete(key);
       throw error;
     }
-    return json({});
+    return json({},200,c?chatChanged(c.id,true):serverImage?{"x-rarrcord-server":serverId}:{});
   }
   if (path==="message") {
-    await throttle(path,45);
     const c=await chan(cid());
     const action=body.action??"send";
     if (action==="send") {
-      const text=string(body.text,8000);
+      const attachment=body.attachment===undefined?null:string(body.attachment,64,64);
+      const text=string(body.text,8000,attachment?0:1);
+      const clientId=body.clientMessageId===undefined?null:string(body.clientMessageId,36,36);
+      if(clientId && !/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(clientId))deny(400,"Invalid client message ID.");
+      if(attachment && (!clientId || !/^[a-f0-9]{64}$/.test(attachment)))deny(400,"Invalid attachment reference.");
+      const lookup=()=>one<{id:number;channel:string;created:number}>("SELECT id,channel,created FROM messages WHERE uid=? AND client_message_id=?",id,clientId);
+      const acknowledge=(row:{id:number;channel:string;created:number}, inserted:boolean,dbOps=0,dbMs=0)=>{
+        if(row.channel!==c.id)deny(409,"Client message ID already used.");
+        return json({id:row.id,created:row.created,clientMessageId:clientId},200,{
+          ...chatChanged(c.id,inserted),"x-rarrcord-db-ops":String(dbOps),"x-rarrcord-db-ms":String(dbMs),
+        });
+      };
+      // Check the durable id before reply, attachment or timeout checks, which may have changed after commit.
+      const existing=clientId?await lookup():null;
+      if(existing)return acknowledge(existing,false);
       const reply=body.reply?number(body.reply):null;
       await checkMessageTarget(c,reply);
-      await db.batch([
-        sql("INSERT INTO messages(channel,uid,body,reply,created) VALUES(?,?,?,?,?)",c.id,id,text,reply,now),
-        sql("INSERT INTO events(channel,mid,time) VALUES(?,last_insert_rowid(),?)",c.id,now),
-        sql("DELETE FROM typing WHERE channel=? AND uid=?",c.id,id)
+      await throttle(path,45);
+      const began=performance.now();
+      const [rows]=await many([
+        sql(`INSERT INTO messages(channel,uid,body,reply,created,client_message_id,attachment,filename)
+          SELECT ?,?,?,?,?,?,s.key,s.filename FROM (SELECT 1) LEFT JOIN staged_attachments s
+          ON s.key=? AND s.uid=? AND s.channel=? AND s.expires>?
+          WHERE ? IS NULL OR s.key IS NOT NULL
+          ON CONFLICT(uid,client_message_id) DO NOTHING RETURNING id,channel,created`,c.id,id,text,reply,now,clientId,attachment,id,c.id,now,attachment),
+        sql("INSERT INTO events(channel,mid,time,kind) SELECT ?,id,?,'message.created' FROM messages WHERE changes()=1 AND id=last_insert_rowid() AND channel=? AND uid=?",c.id,now,c.id,id),
+        sql("DELETE FROM staged_attachments WHERE key=? AND uid=? AND channel=? AND EXISTS (SELECT 1 FROM messages WHERE uid=? AND client_message_id=? AND attachment=?)",attachment,id,c.id,id,clientId,attachment),
+        sql("DELETE FROM typing WHERE channel=? AND uid=?",c.id,id),
       ]);
-      return json({});
+      const dbMs=performance.now()-began;
+      const row=rows[0] as {id:number;channel:string;created:number}|undefined;
+      if(row)return acknowledge(row,true,dbOps,dbMs);
+      const concurrent=clientId?await lookup():null;
+      if(concurrent)return acknowledge(concurrent,false);
+      deny(404,"Attachment unavailable.");
     }
+    await throttle(path,45);
     const mid=number(body.id);
     const m=await one<{uid:string;attachment:string|null}>("SELECT uid,attachment FROM messages WHERE channel=? AND id=? AND deleted=0",c.id,mid);
     if (!m) deny(404,"Message unavailable.");
@@ -534,21 +620,21 @@ async function route(request:Request, env:Cloudflare.Env):Promise<Response> {
       const emoji=string(body.emoji,64);
       if (!unicodeEmoji.test(emoji)) deny(400,"Invalid reaction.");
       await db.batch([body.remove?sql("DELETE FROM reactions WHERE mid=? AND uid=? AND emoji=?",mid,id,emoji):
-        sql("INSERT OR IGNORE INTO reactions(mid,uid,emoji) VALUES(?,?,?)",mid,id,emoji),changed(c.id,mid)]);
-      return json({});
+        sql("INSERT OR IGNORE INTO reactions(mid,uid,emoji) VALUES(?,?,?)",mid,id,emoji),changed(c.id,mid,"reaction.updated")]);
+      return json({},200,chatChanged(c.id));
     }
     if (action==="edit" && m.uid===id) {
       await timedOut(c);
       await db.batch([sql("UPDATE messages SET body=?,edited=? WHERE id=?",string(body.text,8000),now,mid),changed(c.id,mid)]);
     } else if (action==="delete" && (m.uid===id || await moderate(c))) {
-      await db.batch([sql("UPDATE messages SET deleted=1,body='',attachment=NULL,filename=NULL WHERE id=?",mid),changed(c.id,mid)]);
-      if (m.attachment) await env.BUCKET?.delete(m.attachment);
+      await db.batch([sql("UPDATE messages SET deleted=1,body='',attachment=NULL,filename=NULL WHERE id=?",mid),changed(c.id,mid,"message.deleted")]);
+      if (m.attachment) await env.BUCKET?.delete(m.attachment).catch(()=>console.warn("RaRRcord attachment cleanup failed"));
     } else if (action==="pin" && (m.uid===id || await moderate(c))) {
       await db.batch([sql("UPDATE messages SET pinned=1-pinned WHERE id=?",mid),changed(c.id,mid)]);
     } else if (action==="report") {
       await audit("message reported",c.id+"/"+mid+" "+string(body.reason,240)).run();
     } else deny(403,"Message action unavailable.");
-    return json({});
+    return json({},200,action==="report"?{}:chatChanged(c.id));
   }
   if (path==="read" || path==="typing") {
     const c=await chan(cid());
@@ -563,7 +649,7 @@ async function route(request:Request, env:Cloudflare.Env):Promise<Response> {
       if (c.server && await one("SELECT 1 FROM members WHERE server=? AND uid=? AND timeout>?",c.server,id,now)) return json({});
       await run("INSERT INTO typing(channel,uid,expires) VALUES(?,?,?) ON CONFLICT(channel,uid) DO UPDATE SET expires=excluded.expires",c.id,id,now+5000);
     }
-    return json({});
+    return json({},200,path==="read"?{"x-rarrcord-read":encodeURIComponent(id)}:{});
   }
   if (path==="profile") {
     await throttle(path,12);
@@ -596,7 +682,7 @@ async function route(request:Request, env:Cloudflare.Env):Promise<Response> {
     const dm=await digest(JSON.stringify([id,...ids].sort()));
     await db.batch([sql("INSERT OR IGNORE INTO channels(id,name,kind,category) VALUES(?,?,'dm','Direct messages')",dm,label(body.name??names.join(", ").slice(0,80),80)),
       ...[id,...ids].map(uid=>sql("INSERT OR IGNORE INTO channel_members(channel,uid) VALUES(?,?)",dm,uid))]);
-    return json({id:dm});
+    return json({id:dm},200,{"x-rarrcord-users":encodeURIComponent(JSON.stringify([id,...ids]))});
   }
   if (path==="moderate") {
     // Disconnect from voice, kick from a server, or time out, like Discord's member actions.
@@ -636,7 +722,7 @@ async function route(request:Request, env:Cloudflare.Env):Promise<Response> {
     }
     commands.push(audit(action==="timeout"&&!number(body.duration)?"timeout removed":action==="disconnect"?"voice disconnect":action,detail));
     await db.batch(commands);
-    return json({});
+    return json({},200,{"x-rarrcord-server":server});
   }
   if (path==="move" && write) {
     // Moving someone between voice rooms, Discord's "Move members". Administrators can move anyone;
@@ -674,7 +760,7 @@ async function route(request:Request, env:Cloudflare.Env):Promise<Response> {
       if ((count?.count??0)>=6) deny(409,"This room already has six peers.");
       // joined orders the room's roster and tiles. A reconnect into the same room keeps its place;
       // a new room, a lapsed lease or a rejoin after being moved ("moved:" peer) starts at the end.
-      await run("INSERT INTO voice(uid,channel,peer,expires,joined) VALUES(?,?,?,?,?) ON CONFLICT(uid) DO UPDATE SET joined=CASE WHEN voice.channel=excluded.channel AND voice.expires>excluded.joined AND voice.peer NOT LIKE 'moved:%' THEN voice.joined ELSE excluded.joined END,channel=excluded.channel,peer=excluded.peer,expires=excluded.expires,cam=0,screen=0",id,room.id,peer,now+lease,now);
+      await run("INSERT INTO voice(uid,channel,peer,expires,joined) VALUES(?,?,?,?,?) ON CONFLICT(uid) DO UPDATE SET joined=CASE WHEN voice.channel=excluded.channel AND voice.expires>excluded.joined AND voice.peer NOT LIKE 'moved:%' THEN voice.joined ELSE excluded.joined END,channel=excluded.channel,peer=excluded.peer,expires=excluded.expires,cam=0,screen=0",id,room.id,peer,now+(body.realtime===true?socketLease:lease),now);
       return json({});
     }
     const current=await one<Voice>("SELECT * FROM voice WHERE channel=? AND uid=? AND peer=? AND expires>?",room.id,id,peer,now);
@@ -684,6 +770,7 @@ async function route(request:Request, env:Cloudflare.Env):Promise<Response> {
       else await run("UPDATE voice SET cam=?,screen=? WHERE uid=? AND peer=?",body.cam?1:0,body.screen?1:0,id,peer);
       return json({});
     }
+    await timedOut(room);
     await throttle("signal",240);
     const target=string(body.target,64);
     const recipient=await one("SELECT v.uid FROM voice v JOIN users u ON u.id=v.uid JOIN channels c ON c.id=v.channel WHERE v.peer=? AND v.channel=? AND v.expires>? AND v.uid<>? AND u.state='approved' AND "+channelAccess("c").replace("ca.uid=?","ca.uid=v.uid").replace("?='admin'","u.role='admin'").replace("ma.uid=?","ma.uid=v.uid")+" AND NOT EXISTS (SELECT 1 FROM blocks b WHERE (b.uid=? AND b.blocked=v.uid) OR (b.uid=v.uid AND b.blocked=?))",target,room.id,now,id,id,id);
@@ -696,7 +783,7 @@ async function route(request:Request, env:Cloudflare.Env):Promise<Response> {
       sql("DELETE FROM signals WHERE expires<=?",now),
       sql("INSERT INTO signals(channel,sender,recipient,data,expires) VALUES(?,?,?,?,?)",room.id,peer,target,encoded,now+30000),
     ]);
-    return json({});
+    return json({},200,{"x-rarrcord-signal":target});
   }
   if (path==="admin") {
     if (!admin) deny(403,"Administrator access required.");
@@ -706,6 +793,8 @@ async function route(request:Request, env:Cloudflare.Env):Promise<Response> {
     const commands:D1PreparedStatement[]=[];
     const key=crypto.randomUUID();
     let invitation:string|undefined;
+    let scopedServer:string|undefined;
+    let privateChannel=false;
     // Files to remove from storage once the database changes are committed.
     let files:string[]=[];
     // Everything stored for the channels a query selects, so deleting a channel leaves nothing behind.
@@ -738,6 +827,7 @@ async function route(request:Request, env:Cloudflare.Env):Promise<Response> {
       commands.push(sql("UPDATE users SET epoch=epoch+1 WHERE id=?",target),sql("DELETE FROM sessions WHERE uid=?",target),sql("DELETE FROM voice WHERE uid=?",target));
     } else if (action==="disconnect") commands.push(sql("DELETE FROM voice WHERE uid=?",target));
     else if (action==="server") {
+      scopedServer=target||undefined;
       const name=label(body.name,60);
       if (target) commands.push(sql("UPDATE servers SET name=?,icon=? WHERE id=?",name,string(body.icon??"",4,0),target));
       else commands.push(sql("INSERT INTO servers(id,name,icon) VALUES(?,?,?)",key,name,string(body.icon??"",4,0)),sql("INSERT INTO members(server,uid) VALUES(?,?)",key,id));
@@ -762,6 +852,7 @@ async function route(request:Request, env:Cloudflare.Env):Promise<Response> {
       commands.push(sql("UPDATE servers SET background_fill=?,background_dim=?"+(removeImage?",background=NULL":"")+" WHERE id=?",fill,dim,target));
       if (removeImage && row.background) files.push(row.background);
     } else if (action==="server_delete") {
+      scopedServer=target;
       await purge("SELECT id FROM channels WHERE server=?",target);
       const old=await one<{picture:string|null;background:string|null}>("SELECT picture,background FROM servers WHERE id=?",target);
       if (old?.picture) files.push(old.picture);
@@ -769,6 +860,8 @@ async function route(request:Request, env:Cloudflare.Env):Promise<Response> {
       commands.push(sql("DELETE FROM channels WHERE server=?",target),sql("DELETE FROM members WHERE server=?",target),sql("DELETE FROM roles WHERE server=?",target),sql("DELETE FROM invites WHERE server=?",target),sql("DELETE FROM servers WHERE id=?",target));
     } else if (action==="channel") {
       const server=string(body.server,64), name=label(body.name,60), kind=string(body.kind,12);
+      scopedServer=server;
+      privateChannel=kind==="private";
       if (!["text","voice","private"].includes(kind) || !await one("SELECT 1 FROM servers WHERE id=?",server)) deny(400,"Invalid channel.");
       if (target && !await one("SELECT 1 FROM channels WHERE id=? AND server=? AND kind<>'dm'",target,server)) deny(404,"Channel unavailable.");
       const args:Value[]=[name,kind,string(body.category??"",40,0),string(body.description??"",200,0),string(body.permission??"",32,0),number(body.position)];
@@ -781,6 +874,7 @@ async function route(request:Request, env:Cloudflare.Env):Promise<Response> {
       }
     } else if (action==="order") {
       const server=string(body.server,64), destination=string(body.destination,64);
+      scopedServer=server;
       const rows=await all<{id:string}>("SELECT id FROM channels WHERE server=? ORDER BY position,name,id",server);
       const from=rows.findIndex(row=>row.id===target), to=rows.findIndex(row=>row.id===destination);
       if (from<0 || to<0) deny(404,"Channel unavailable.");
@@ -788,15 +882,20 @@ async function route(request:Request, env:Cloudflare.Env):Promise<Response> {
       rows.splice(to,0,item);
       commands.push(...rows.map((row,i)=>sql("UPDATE channels SET position=? WHERE id=? AND server=?",i,row.id,server)));
     } else if (action==="channel_delete") {
+      const channel=await one<{server:string|null;kind:string}>("SELECT server,kind FROM channels WHERE id=?",target);
+      scopedServer=channel?.server??undefined;
+      privateChannel=channel?.kind==="private";
       await purge("SELECT id FROM channels WHERE id=? AND kind<>'dm'",target);
       commands.push(sql("DELETE FROM channels WHERE id=? AND kind<>'dm'",target));
     }
     else if (action==="role") {
       const server=string(body.server,64), role=string(body.role,32);
+      scopedServer=server;
       if (!await one("SELECT 1 FROM servers WHERE id=?",server)) deny(404,"Server unavailable.");
       commands.push(sql("INSERT OR IGNORE INTO roles(server,name) VALUES(?,?)",server,role));
     } else if (action==="member") {
       const server=string(body.server,64), role=string(body.role,32);
+      scopedServer=server;
       if (!await one("SELECT 1 FROM servers WHERE id=?",server) || !await one("SELECT 1 FROM users WHERE id=?",target) ||
           (!["member","moderator"].includes(role) && !await one("SELECT 1 FROM roles WHERE server=? AND name=?",server,role))) deny(400,"Invalid membership.");
       commands.push(body.remove?sql("DELETE FROM members WHERE server=? AND uid=?",server,target):
@@ -814,8 +913,12 @@ async function route(request:Request, env:Cloudflare.Env):Promise<Response> {
     commands.push(audit(action,target||key));
     await db.batch(commands);
     // R2 deletes at most 1000 keys per call.
-    for (let i=0;i<files.length;i+=1000) await env.BUCKET?.delete(files.slice(i,i+1000));
-    return json({invitation,id:key});
+    for (let i=0;i<files.length;i+=1000) await env.BUCKET?.delete(files.slice(i,i+1000)).catch(()=>console.warn("RaRRcord admin attachment cleanup failed"));
+    return json({invitation,id:key},200,{
+      "x-rarrcord-admin":privateChannel?"":action+(action==="member"&&body.remove?":remove":action==="channel"&&target?":edit":""),
+      ...(scopedServer?{"x-rarrcord-server":scopedServer}:{}),
+      ...(action==="member"?{"x-rarrcord-users":encodeURIComponent(JSON.stringify([target]))}:{}),
+    });
   }
   deny(404,"Unknown operation.");
 }
