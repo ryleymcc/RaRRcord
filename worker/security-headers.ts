@@ -6,7 +6,8 @@ export function pagePolicy(nonce: string, host: string) {
   return [
     "default-src 'self'",
     // 'wasm-unsafe-eval' lets the noise-suppression worklets compile their WebAssembly models.
-    `script-src 'self' 'nonce-${nonce}' 'wasm-unsafe-eval'`,
+    // www.youtube.com serves the YouTube IFrame Player API that the music bot's player uses.
+    `script-src 'self' 'nonce-${nonce}' 'wasm-unsafe-eval' https://www.youtube.com`,
     // React style attributes are inline styles; fonts come from Google Fonts until they are self-hosted.
     "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com",
     "font-src 'self' data: https://fonts.gstatic.com",
@@ -14,6 +15,8 @@ export function pagePolicy(nonce: string, host: string) {
     "media-src 'self' blob:",
     `connect-src 'self' wss://${host}`,
     "worker-src 'self' blob:",
+    // The music bot plays songs in an embedded YouTube player.
+    "frame-src https://www.youtube-nocookie.com https://www.youtube.com",
     "object-src 'none'",
     "base-uri 'none'",
     "form-action 'self'",

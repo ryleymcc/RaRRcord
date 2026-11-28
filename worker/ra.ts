@@ -4,6 +4,7 @@ import { allow, readLimits } from "./limits.ts";
 import { backgroundPresets } from "../lib/backgrounds.ts";
 import { everyoneMention, mentionsUser } from "../lib/chat-mentions.ts";
 import { videoContentType } from "../lib/video-attachments.ts";
+import { MUSIC_BOT, MUSIC_TEXT_CHANNEL, MUSIC_VOICE_ROOM, advance, apply, findSong, parseCommand, position, simpleName, type MusicState } from "./music.ts";
 
 type Value = string | number | null;
 type User = { id:string; username:string; name:string; state:string; role:string; status:string; seen:number; avatar:string|null; epoch:number; prefs:string };
@@ -223,6 +224,55 @@ async function route(request:Request, env:Cloudflare.Env):Promise<Response> {
     if (!row || row.hits>limit) deny(429,"Please slow down.");
   };
   const changed=(channel:string, mid:number, kind="message.updated")=>sql("INSERT INTO events(channel,mid,time,kind) VALUES(?,?,?,?)",channel,mid,now,kind);
+  // The music bot's queue for a voice room, moved on past any songs that have finished.
+  const loadMusic=async (room:string)=>{
+    const row=await one<{queue:string;started:number;paused:number|null;version:number}>("SELECT queue,started,paused,version FROM music WHERE channel=?",room);
+    const state:MusicState={queue:row?JSON.parse(row.queue):[],started:row?.started??0,paused:row?.paused??null};
+    return {state:advance(state,now),version:row?.version??-1};
+  };
+  // Saves only if nobody else changed the queue since it was read; returns false when they did.
+  const saveMusic=async (room:string,state:MusicState,version:number)=>{
+    const result=version<0
+      ? await run("INSERT OR IGNORE INTO music(channel,queue,started,paused,version) VALUES(?,?,?,?,1)",room,JSON.stringify(state.queue),state.started,state.paused)
+      : await run("UPDATE music SET queue=?,started=?,paused=?,version=version+1 WHERE channel=? AND version=?",JSON.stringify(state.queue),state.started,state.paused,room,version);
+    return result.meta.changes===1;
+  };
+  const musicView=(room:string,state:MusicState)=>({room,now,queue:state.queue.slice(0,11),total:state.queue.length,
+    playing:!!state.queue.length&&state.paused===null,position:state.queue.length?position(state,now):0});
+  // Commands typed in the Music Bot channel. The bot answers in the same channel.
+  const musicCommand=async (channel:Channel,text:string)=>{
+    if(channel.kind==="dm"||simpleName(channel.name)!==MUSIC_TEXT_CHANNEL)return false;
+    const command=parseCommand(text);
+    if(!command)return false;
+    let reply:string;
+    // Rarr Lounge in the same server comes first; otherwise the one in any other server.
+    const rooms=(await all<{id:string;name:string;server:string|null}>("SELECT id,name,server FROM channels WHERE kind='voice'")).filter(r=>simpleName(r.name)===MUSIC_VOICE_ROOM);
+    const room=rooms.find(r=>r.server===channel.server)??rooms[0];
+    if(!room)reply="There's no voice room named Rarr Lounge for me to play in.";
+    else{
+      const busy=await throttle("music",20).then(()=>false,()=>true);
+      const song=!busy&&command.kind==="play"&&command.query
+        ? await findSong(command.query,account.name,env.YOUTUBE_API_KEY)
+        : null;
+      if(busy)reply="Slow down a little — too many music commands this minute.";
+      else if(command.kind==="play"&&!command.query)reply="Tell me what to play, like `/play never gonna give you up`.";
+      else if(typeof song==="string")reply=song;
+      else{
+        reply="The queue changed while I was working. Try again.";
+        for(let attempt=0;attempt<3;attempt++){
+          const {state,version}=await loadMusic(room.id);
+          const result=apply(state,command,now,song||undefined);
+          if(result.state===state||await saveMusic(room.id,result.state,version)){reply=result.reply;break;}
+        }
+      }
+    }
+    await many([
+      sql("INSERT OR IGNORE INTO users(id,username,name,role,state) VALUES(?,?,?,'bot','bot')",MUSIC_BOT.id,MUSIC_BOT.username,MUSIC_BOT.name),
+      sql("INSERT INTO messages(channel,uid,body,created) VALUES(?,?,?,?)",channel.id,MUSIC_BOT.id,reply,now),
+      sql("INSERT INTO events(channel,mid,time,kind) SELECT ?,id,?,'message.created' FROM messages WHERE id=last_insert_rowid() AND uid=?",channel.id,now,MUSIC_BOT.id),
+    ]);
+    return true;
+  };
   const chatChanged=(channel:string,create=false)=>({"x-rarrcord-chat":channel,...(create?{"x-rarrcord-created":"1"}:{})});
   const messageQuery=(clause:string, args:Value[], order:string, limit:number)=>
     sql(`SELECT m.*,u.name,u.username,u.avatar IS NOT NULL AS has_avatar,
@@ -500,12 +550,26 @@ async function route(request:Request, env:Cloudflare.Env):Promise<Response> {
   if (path==="admin" && !write) {
     if (!admin) deny(403,"Administrator access required.");
     return json({
-      users:await all("SELECT id,username,name,state,role,seen,status FROM users ORDER BY state,name LIMIT 500"),
+      users:await all("SELECT id,username,name,state,role,seen,status FROM users WHERE state<>'bot' ORDER BY state,name LIMIT 500"),
       channels:(await all<Channel & {allowed:string}>("SELECT c.*, (SELECT json_group_array(uid) FROM channel_members WHERE channel=c.id) allowed FROM channels c WHERE server IS NOT NULL ORDER BY position,name")).map(c=>({...c,allowed:JSON.parse(c.allowed)})),
       logs:await all("SELECT a.*,u.name FROM audit a LEFT JOIN users u ON a.uid=u.id ORDER BY a.id DESC LIMIT 80"),
       streams:await all("SELECT v.uid,u.name,c.name room,v.cam,v.screen FROM voice v JOIN users u ON v.uid=u.id JOIN channels c ON v.channel=c.id WHERE expires>? AND u.state='approved'",now),
       roles:await all("SELECT * FROM roles ORDER BY server,name"), members:await all("SELECT * FROM members"),
     });
+  }
+  if (path==="music") {
+    const room=await chan(cid(),"voice");
+    if (write) {
+      // A listener's player finished the song. Songs of known length move on by themselves.
+      if (body.action!=="ended") deny(400,"Unknown music action.");
+      const video=string(body.video,11,11);
+      await throttle("music-ended",30);
+      const {state,version}=await loadMusic(room.id);
+      const current=state.queue[0];
+      if (current?.id===video && state.paused===null && position(state,now)>=Math.max(0,current.duration-15000))
+        await saveMusic(room.id,{queue:state.queue.slice(1),started:now,paused:null},version);
+    }
+    return json({music:musicView(room.id,(await loadMusic(room.id)).state)});
   }
   if (!write) deny(404,"Unknown operation.");
   if (path==="upload" || path==="avatar" || path==="servericon" || path==="serverbackground" || path==="applogo") {
@@ -612,7 +676,11 @@ async function route(request:Request, env:Cloudflare.Env):Promise<Response> {
       ]);
       const dbMs=performance.now()-began;
       const row=rows[0] as {id:number;channel:string;created:number}|undefined;
-      if(row)return acknowledge(row,true,dbOps,dbMs);
+      if(row){
+        // The message is already saved, so a bot failure must not turn the send into an error.
+        if(!attachment)await musicCommand(c,text).catch(error=>console.error(JSON.stringify({event:"music.failure",error:error instanceof Error?error.message:"unknown"})));
+        return acknowledge(row,true,dbOps,dbMs);
+      }
       const concurrent=clientId?await lookup():null;
       if(concurrent)return acknowledge(concurrent,false);
       deny(404,"Attachment unavailable.");

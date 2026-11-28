@@ -18,5 +18,7 @@ declare namespace Cloudflare {
     RARRCORD_TURN_KEY_TOKEN?: string;
     RARRCORD_TURN_BROKER?: string;
     RARRCORD_TURN_TOKEN?: string;
+    /** YouTube Data API v3 key, so the music bot can find songs by name. Links work without it. */
+    YOUTUBE_API_KEY?: string;
   }
 }

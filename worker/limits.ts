@@ -19,5 +19,5 @@ export function allow(key: string, limit: number, now: number) {
 // Requests a minute per person for each read route.
 export const readLimits: Record<string, number> = {
   session: 60, workspace: 30, history: 60, search: 20, mentions: 60, poll: 200, realtime: 24000, "realtime-access": 240, ice: 10, transport: 10,
-  attachment: 600, avatar: 600, applogo: 600, admin: 30,
+  attachment: 600, music: 90, avatar: 600, applogo: 600, admin: 30,
 };

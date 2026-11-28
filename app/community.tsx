@@ -4,6 +4,7 @@ import { AudioLines, Expand, HeadphoneOff, LayoutGrid, Maximize2, MonitorOff, Ph
 import { ConfirmHost, Modal, confirmAction } from "./dialog";
 import AppearanceSettings from "./appearance-settings";
 import PasswordSettings from "./password-settings";
+import MusicPlayer from "./music-player";
 import { friendlyError } from "./friendly-error";
 import { useMedia } from "./use-media";
 import QuickSwitcher from "./quick-switcher";
@@ -1697,6 +1698,7 @@ export default function Community({localAuth=false}:{localAuth?:boolean}={}){
       </section>}
       </div>
       {call?.feeds.filter(f=>f.kind==="voice").map(f=><Media key={f.key} feed={f} deaf={call.deaf} output={prefs.output} video={false} volume={voiceVolume(f.peer)}/>)}
+      {call&&<MusicPlayer key={call.channel} room={call.channel} deaf={call.deaf}/>}
     </main>
     {members&&<aside className="members-pane"><div className="members-title"><h2>Members</h2><span>{space?.people.length??""}</span></div>
       {!space&&<div className="skeleton-list members-skel" aria-label="Loading members">{[55,70,45,60].map((w,i)=><div key={i}><span className="skeleton avatar-skel"/><span className="skeleton" style={{width:w+"%"}}/></div>)}</div>}
