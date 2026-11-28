@@ -311,6 +311,7 @@ function UserSettings({person,prefs,limit,save,report,signOut,localAuth}:{localA
   const [status,setStatus]=useState(person.status);
   const [form,setForm]=useState(prefs);
   const [test,setTest]=useState("");
+  const [pingTestFailed,setPingTestFailed]=useState(false);
   const meterTimer=useRef<number|undefined>(undefined);
   const testing=useRef(false);
   const testResource=useRef<{stream:MediaStream;context:AudioContext;processor:VoiceProcessor;playback:HTMLAudioElement}|null>(null);
@@ -413,7 +414,15 @@ function UserSettings({person,prefs,limit,save,report,signOut,localAuth}:{localA
     </fieldset>
     <fieldset hidden={tab!=="app"}><legend>Notifications</legend>
       <label className="inline"><input type="checkbox" checked={form.notifications} onChange={async e=>{const want=e.target.checked;change("notifications",want&&"Notification" in window&&(await Notification.requestPermission())==="granted");}}/>Browser mention and reply notifications</label>
-      <label className="inline"><input type="checkbox" checked={form.pingSounds} onChange={e=>change("pingSounds",e.target.checked)}/>Mention and reply sounds</label>
+      <div className="inline">
+        <label className="inline"><input type="checkbox" checked={form.pingSounds} onChange={e=>change("pingSounds",e.target.checked)}/>Mention and reply sounds</label>
+        <button type="button" onClick={()=>{
+          setPingTestFailed(false);
+          prepareChatPing();
+          void playChatPing(form.output).then(played=>setPingTestFailed(!played));
+        }}>Test ping</button>
+      </div>
+      {pingTestFailed&&<small role="status">Could not play the ping on this device.</small>}
       <label className="inline"><input type="checkbox" checked={form.voiceSounds!==false} onChange={e=>change("voiceSounds",e.target.checked)}/>Voice join and leave sounds</label>
       <div className="join-announcements">
         <h3>Join announcements</h3>
@@ -637,14 +646,15 @@ export default function Community({localAuth=false}:{localAuth?:boolean}={}){
   },[chatId,mentionPickerOpen]);
   useEffect(()=>{
     if(!auth?.active||!pingSounds)return;
-    const unlock=(event:Event)=>{if(event.isTrusted)prepareChatPing(prefs.output);};
+    if(navigator.userActivation?.hasBeenActive)prepareChatPing();
+    const unlock=(event:Event)=>{if(event.isTrusted)prepareChatPing();};
     window.addEventListener("click",unlock,true);
     window.addEventListener("keydown",unlock,true);
     return ()=>{
       window.removeEventListener("click",unlock,true);
       window.removeEventListener("keydown",unlock,true);
     };
-  },[auth?.active,pingSounds,prefs.output]);
+  },[auth?.active,pingSounds]);
   async function jumpTo(id:number,loadContext=false){
     const sequence=++jumpRequest.current;
     const target=document.getElementById("msg-"+id);
@@ -694,7 +704,7 @@ export default function Community({localAuth=false}:{localAuth?:boolean}={}){
         const result=await request<Update>("poll?"+params);
         if(!active)return;
         if(result.noticeCursor!==undefined&&personId)noticeCursor.current={user:personId,id:result.noticeCursor};
-        if(pingSounds&&result.notices?.length)playChatPing(prefs.output);
+        if(pingSounds&&result.notices?.length)void playChatPing(prefs.output);
         if(browserNotices&&document.hidden){
           for(const notice of result.notices??[]){
             const notification=new Notification(notice.channelName,{body:notice.sender+(notice.mentioned?" mentioned you":" replied to you"),tag:"ra-"+notice.id});
