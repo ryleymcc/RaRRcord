@@ -22,19 +22,22 @@ function audio(output: string) {
   return context;
 }
 
-// Each note glides slightly upward into its pitch, which gives the rounded "bloop" feel.
-function note(ctx: AudioContext, destination: AudioNode, frequency: number, start: number, length: number) {
+// Rounded "bubble" notes in the style of a chat app's voice cues. Each note bends into
+// its pitch (up for joining, down for leaving), which gives the soft droplet feel, and a
+// gentle low-pass plus a short echo keep it warm instead of beepy.
+function note(ctx: AudioContext, destination: AudioNode, frequency: number, start: number, length: number, bend: number) {
   const gain = ctx.createGain();
   gain.gain.setValueAtTime(0.0001, start);
-  gain.gain.exponentialRampToValueAtTime(1, start + 0.012);
+  gain.gain.exponentialRampToValueAtTime(1, start + 0.008);
+  gain.gain.exponentialRampToValueAtTime(0.35, start + 0.07);
   gain.gain.exponentialRampToValueAtTime(0.0001, start + length);
   gain.connect(destination);
-  for (const [type, multiple, level] of [["sine", 1, 1], ["triangle", 2, 0.12]] as const) {
+  for (const [multiple, level] of [[1, 1], [2, 0.16], [3, 0.04]] as const) {
     const osc = ctx.createOscillator();
     const voice = ctx.createGain();
-    osc.type = type;
-    osc.frequency.setValueAtTime(frequency * multiple * 0.94, start);
-    osc.frequency.exponentialRampToValueAtTime(frequency * multiple, start + 0.035);
+    osc.type = "sine";
+    osc.frequency.setValueAtTime(frequency * multiple * bend, start);
+    osc.frequency.exponentialRampToValueAtTime(frequency * multiple, start + 0.045);
     voice.gain.value = level;
     osc.connect(voice).connect(gain);
     osc.start(start);
@@ -68,16 +71,33 @@ export function speakAnnouncement(text: string) {
   speechSynthesis.speak(new SpeechSynthesisUtterance(line));
 }
 
-export function playVoiceCue(cue: VoiceCue, output = "", volume = 0.22) {
+export function playVoiceCue(cue: VoiceCue, output = "", volume = 0.24) {
   const ctx = audio(output);
   if (!ctx) return;
   const master = ctx.createGain();
   master.gain.value = volume;
+  const tone = ctx.createBiquadFilter();
+  tone.type = "lowpass";
+  tone.frequency.value = 2600;
+  tone.Q.value = 0.5;
+  const echo = ctx.createDelay(0.5);
+  echo.delayTime.value = 0.085;
+  const feedback = ctx.createGain();
+  feedback.gain.value = 0.22;
+  const wet = ctx.createGain();
+  wet.gain.value = 0.2;
+  tone.connect(master);
+  tone.connect(echo);
+  echo.connect(feedback).connect(echo);
+  echo.connect(wet).connect(master);
   master.connect(ctx.destination);
-  const notes = cue === "join" ? [587.33, 880] : [880, 587.33];
+  // A little lower than before: B4 and F#5 (a fifth apart), rising to join, falling to leave.
+  const low = 493.88, high = 739.99;
+  const notes = cue === "join" ? [low, high] : [high, low];
+  const bend = cue === "join" ? 0.84 : 1.1;
   const start = ctx.currentTime + 0.01;
-  notes.forEach((frequency, i) => note(ctx, master, frequency, start + i * 0.085, 0.2));
-  setTimeout(() => master.disconnect(), 600);
+  notes.forEach((frequency, i) => note(ctx, tone, frequency, start + i * 0.075, i ? 0.3 : 0.2, bend));
+  setTimeout(() => { for (const node of [tone, echo, feedback, wet, master]) node.disconnect(); }, 1200);
 }
 
 // Call from a user interaction so the browser can unlock playback for later polls.
