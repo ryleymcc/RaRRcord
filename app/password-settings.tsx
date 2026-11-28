@@ -42,18 +42,17 @@ export default function PasswordSettings({ username, localAuth, report }: {
     if (e.key === "Enter") { e.preventDefault(); void submit(); }
   };
 
-  if (!localAuth) return <div className="password-settings"><h3>Change password</h3>
-    <small>Your password is managed by the service you sign in with, so it can't be changed here.</small>
-  </div>;
+  // Only RaRRcord's own sign-in has a password; other sign-in providers manage their own.
+  if (!localAuth) return null;
 
-  return <div className="password-settings"><h3>Change password</h3>
-    <p>Username: <b>{username}</b></p>
+  // A fragment, so the fields sit directly in the Profile tab like its other fields.
+  return <>
     {/* Lets password managers save the new password against the right account. */}
     <input type="text" name="username" autoComplete="username" value={username} readOnly hidden />
     <label>Current password<input type="password" autoComplete="current-password" maxLength={128} value={current} onChange={e => setCurrent(e.target.value)} onKeyDown={onEnter} /></label>
     <label>New password (at least 12 characters)<input type="password" autoComplete="new-password" maxLength={128} value={next} onChange={e => setNext(e.target.value)} onKeyDown={onEnter} /></label>
     <label>Confirm new password<input type="password" autoComplete="new-password" maxLength={128} value={confirm} onChange={e => setConfirm(e.target.value)} onKeyDown={onEnter} /></label>
-    {message && <small role={message.ok ? "status" : "alert"} className={message.ok ? "" : "error"}>{message.text}</small>}
-    <button type="button" className="primary" disabled={busy || !current || !next || !confirm} onClick={() => void submit()}>{busy ? "Changing…" : "Change password"}</button>
-  </div>;
+    {message && <small role={message.ok ? "status" : "alert"} className={message.ok ? "" : "password-error"}>{message.text}</small>}
+    <button type="button" className="primary password-change" disabled={busy || !current || !next || !confirm} onClick={() => void submit()}>{busy ? "Changing…" : "Change password"}</button>
+  </>;
 }
