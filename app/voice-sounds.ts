@@ -5,10 +5,18 @@ type SinkContext = AudioContext & { setSinkId?: (id: string) => Promise<void>; s
 
 let context: SinkContext | null = null;
 
-function audio(output: string) {
+function audioContext() {
   if (typeof AudioContext === "undefined") return null;
-  try { context ??= new AudioContext() as SinkContext; }
+  try {
+    if (!context || context.state === "closed") context = new AudioContext() as SinkContext;
+    return context;
+  }
   catch { return null; }
+}
+
+function audio(output: string) {
+  const context = audioContext();
+  if (!context) return null;
   if (context.state === "suspended") void context.resume().catch(() => {});
   if (context.setSinkId && (context.sinkId ?? "") !== output) void context.setSinkId(output).catch(() => {});
   return context;
@@ -73,18 +81,53 @@ export function playVoiceCue(cue: VoiceCue, output = "", volume = 0.22) {
 }
 
 // Call from a user interaction so the browser can unlock playback for later polls.
-export function prepareChatPing(output = "") {
-  audio(output);
+export function prepareChatPing() {
+  const ctx = audioContext();
+  if (ctx && ctx.state !== "running") void ctx.resume().catch(() => {});
 }
 
-export function playChatPing(output = "") {
-  // Scheduling into a suspended context would replay stale pings on the next click.
-  if(context?.state!=="running")return;
-  const ctx=audio(output);
-  if(!ctx)return;
-  const master=ctx.createGain();
-  master.gain.value=0.16;
-  master.connect(ctx.destination);
-  note(ctx,master,1174.66,ctx.currentTime+0.01,0.16);
-  setTimeout(()=>master.disconnect(),300);
+async function readyToPlayPing(ctx: SinkContext, output: string) {
+  try {
+    if (ctx.state !== "running") await ctx.resume();
+    if (ctx.setSinkId && (ctx.sinkId ?? "") !== output) {
+      try { await ctx.setSinkId(output); }
+      catch {
+        if (ctx.sinkId) await ctx.setSinkId("").catch(() => {});
+      }
+    }
+    return ctx.state === "running";
+  } catch { return false; }
+}
+
+export async function playChatPing(output = "") {
+  if (!context && !globalThis.navigator?.userActivation?.hasBeenActive) return false;
+  const ctx = audioContext();
+  if (!ctx) return false;
+  // A browser may wait for a gesture to resume. Drop the ping if it would play late.
+  const resumeTimeout = 1200;
+  const deadline = performance.now() + resumeTimeout;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  let ready: boolean;
+  try {
+    ready = await Promise.race([
+      readyToPlayPing(ctx, output),
+      new Promise<boolean>(resolve => { timer = setTimeout(() => resolve(false), resumeTimeout); }),
+    ]);
+  } finally { clearTimeout(timer); }
+  if (!ready || ctx.state !== "running" || performance.now() > deadline) return false;
+
+  const oscillator = ctx.createOscillator();
+  const gain = ctx.createGain();
+  const start = ctx.currentTime + 0.01;
+  oscillator.frequency.setValueAtTime(880, start);
+  oscillator.frequency.exponentialRampToValueAtTime(1174.66, start + 0.035);
+  gain.gain.setValueAtTime(0.0001, start);
+  gain.gain.linearRampToValueAtTime(0.28, start + 0.012);
+  gain.gain.linearRampToValueAtTime(0.20, start + 0.09);
+  gain.gain.exponentialRampToValueAtTime(0.0001, start + 0.21);
+  oscillator.connect(gain).connect(ctx.destination);
+  oscillator.onended = () => { oscillator.disconnect(); gain.disconnect(); };
+  oscillator.start(start);
+  oscillator.stop(start + 0.22);
+  return true;
 }
