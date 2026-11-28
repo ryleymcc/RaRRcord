@@ -192,14 +192,30 @@ test("notification polling finds new mentions and replies across accessible chan
     ["general","Reply",original.id],
     ["announcements","Hey **@MEMBER**!"],
     ["announcements","@member2 or name@member.test or `@member`"],
-    [privateId,"Private @member"],
+    ["announcements","Hey @everyone!"],
+    [privateId,"Private @everyone"],
   ])await owner("message",{input:{channel,text,reply}});
-  await member("message",{input:{channel:"general",text:"Self @member"}});
+  await member("message",{input:{channel:"general",text:"Self @everyone"}});
   const update=await member("poll?channel=general&notices="+start.noticeCursor);
-  assert.deepEqual(update.notices.map(({channel,mentioned})=>[channel,mentioned]),[["general",false],["announcements",true]]);
+  assert.deepEqual(update.notices.map(({channel,mentioned})=>[channel,mentioned]),[["general",false],["announcements",true],["announcements",true]]);
   await owner("message",{input:{channel:"general",action:"react",id:update.notices[0].id,emoji:"👍"}});
   assert.deepEqual((await member("poll?notices="+update.noticeCursor)).notices,[]);
   await member("history?channel="+privateId+"&around="+update.notices[0].id,{expect:404});
+});
+
+test("mention suggestions reflect newly approved users and respect channel access",async()=>{
+  const {visitor}=fixture();
+  const owner=visitor("owner"), member=visitor("member");
+  await owner("enroll",{input:{username:"owner"}});
+  await visitor("reserved")("enroll",{input:{username:"EVERYONE"},expect:400});
+  await member("enroll",{input:{username:"member",name:"New Member"}});
+  assert.deepEqual((await owner("mentions?channel=general")).people,[]);
+  await owner("admin",{input:{action:"account",target:"member",state:"approved",role:"member"}});
+  assert.deepEqual((await owner("mentions?channel=general")).people.map(p=>p.username),["member"]);
+  await member("enroll",{input:{}});
+  const {id:privateId}=await owner("admin",{input:{action:"channel",server:"community",name:"Private",kind:"private",users:["owner"]}});
+  assert.deepEqual((await owner("mentions?channel="+privateId)).people,[]);
+  await member("mentions?channel="+privateId,{expect:404});
 });
 
 test("voice sidechat persists and shares the room's permissions and polling with voice",async()=>{

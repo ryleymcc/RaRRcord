@@ -17,3 +17,12 @@ test("mention autocomplete replaces the handle at the cursor and skips code and 
   assert.equal(mentionAtCursor("`@ali",5),undefined);
   assert.equal(mentionAtCursor("```\n@ali",8),undefined);
 });
+
+test("@everyone mentions any recipient only as a complete token in prose",()=>{
+  for(const username of ["alice","bob"]){
+    assert.equal(mentionsUser("Hello **@EVERYONE**!",username),true);
+    for(const body of ["@everyone_else","name@everyone.test","`@everyone`","```\n@everyone\n```"]){
+      assert.equal(mentionsUser(body,username),false,body);
+    }
+  }
+});

@@ -1,6 +1,4 @@
-// Original synthesized cues for voice rooms: a soft two-note rise when someone
-// joins and the same notes falling when someone leaves. Generated with Web Audio,
-// so there are no sound files to ship.
+// Synthesized cues use Web Audio so there are no sound files to ship.
 export type VoiceCue = "join" | "leave";
 
 type SinkContext = AudioContext & { setSinkId?: (id: string) => Promise<void>; sinkId?: string };
@@ -9,7 +7,8 @@ let context: SinkContext | null = null;
 
 function audio(output: string) {
   if (typeof AudioContext === "undefined") return null;
-  context ??= new AudioContext() as SinkContext;
+  try { context ??= new AudioContext() as SinkContext; }
+  catch { return null; }
   if (context.state === "suspended") void context.resume().catch(() => {});
   if (context.setSinkId && (context.sinkId ?? "") !== output) void context.setSinkId(output).catch(() => {});
   return context;
@@ -71,4 +70,21 @@ export function playVoiceCue(cue: VoiceCue, output = "", volume = 0.22) {
   const start = ctx.currentTime + 0.01;
   notes.forEach((frequency, i) => note(ctx, master, frequency, start + i * 0.085, 0.2));
   setTimeout(() => master.disconnect(), 600);
+}
+
+// Call from a user interaction so the browser can unlock playback for later polls.
+export function prepareChatPing(output = "") {
+  audio(output);
+}
+
+export function playChatPing(output = "") {
+  // Scheduling into a suspended context would replay stale pings on the next click.
+  if(context?.state!=="running")return;
+  const ctx=audio(output);
+  if(!ctx)return;
+  const master=ctx.createGain();
+  master.gain.value=0.16;
+  master.connect(ctx.destination);
+  note(ctx,master,1174.66,ctx.currentTime+0.01,0.16);
+  setTimeout(()=>master.disconnect(),300);
 }

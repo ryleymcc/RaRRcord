@@ -8,13 +8,13 @@ import { useMedia } from "./use-media";
 import QuickSwitcher from "./quick-switcher";
 import ModerateMember, { timeLeft } from "./moderate-member";
 import { isImage, typingText, uploadWithProgress } from "./upload";
-import { cleanAnnouncements, joinAnnouncement, playVoiceCue, speakAnnouncement } from "./voice-sounds";
+import { cleanAnnouncements, joinAnnouncement, playChatPing, playVoiceCue, prepareChatPing, speakAnnouncement } from "./voice-sounds";
 import { canBoost, route, setGain, type Route, loadScreenPreview, loadVolumes, maxVolume, saveScreenPreview, setVolume, streamVolumeKey } from "./user-volume";
 import { accountPreferences, loadMediaDevices, saveMediaDevices, type MediaDevicePreferences } from "./media-device-preferences";
 import { microphoneConstraints, preloadVoice, processVoice, suppressionMode, suppressionModes, type VoiceProcessor } from "./noise-suppression";
 import { VoiceSession, codecs, iceServers, type Call, type Feed, type Metrics, type Participant, type Signal } from "./rtc";
 import { request, defaults, qualities, appLogoUrl, serverPictureUrl, serverBackground, type Channel, type Message, type Person, type Preferences, type ReplyPreview, type Server } from "./ra-client";
-import { inlineMarkdown, mentionAtCursor, mentionsUser, splitMentions } from "../lib/chat-mentions";
+import { everyoneMention, inlineMarkdown, mentionAppliesTo, mentionAtCursor, mentionsUser, splitMentions } from "../lib/chat-mentions";
 import { messageLink, messageLinkPath, parseMessageLink, parseMessageQuery, splitMessageLinks, type MessageLinkTarget } from "../lib/message-links";
 import Admin from "./ra-admin";
 import { DiagnosticCharts, WebRtcInternals } from "./diagnostic-charts";
@@ -24,7 +24,8 @@ import EmojiPicker from "./emoji-picker";
 type Workspace={servers:Server[]; channels:Channel[]; logo?:string|null; people:Person[]; settings:{key:string;value:string}[];prefs:Partial<Preferences>;moderates?:string[];timeouts?:{server:string;uid:string;timeout:number}[]};
 type Auth={user:Person|null;active:boolean;ownerConfigured?:boolean};
 type MentionPerson=Pick<Person,"id"|"name"|"username"|"avatar">;
-type History={messages:Message[];cursor:number;mentionPeople?:MentionPerson[]};
+const everyoneSuggestion:MentionPerson={id:"",name:"Everyone",username:everyoneMention};
+type History={messages:Message[];cursor:number};
 type Notice={id:number;channel:string;channelName:string;sender:string;mentioned:boolean};
 type RoomMember={channel:string;uid:string;name:string;has_avatar:boolean;cam:number;screen:number;joined?:number};
 type Update={messages?:Message[];cursor?:number;notices?:Notice[];noticeCursor?:number;typing?:{name:string}[];voice?:Participant[]|null;signals?:Signal[];rooms?:RoomMember[];room?:string;moved?:boolean};
@@ -156,7 +157,7 @@ function IconButton({label,children,onClick,active=false,disabled=false,danger=f
 }
 function inline(text:string,links:LinkContext,username?:string) {
   const renderMentions=(prose:string)=>splitMentions(prose).map((part,i)=>i%2?
-    <span key={i} className={"mention"+(part.slice(1).toLowerCase()===username?" mention-self":"")}>{part}</span>:part);
+    <span key={i} className={"mention"+(username&&mentionAppliesTo(part,username)?" mention-self":"")}>{part}</span>:part);
   const renderProse=(prose:string)=>prose.includes("://")?splitMessageLinks(prose,links.origin).map((part,i)=>part.target?
     <MessageLinkChip key={i} target={part.target} channel={links.channels.get(part.target.channel)}/>:
     <Fragment key={i}>{renderMentions(part.text)}</Fragment>):renderMentions(prose);
@@ -411,6 +412,7 @@ function UserSettings({person,prefs,limit,save,report,signOut,localAuth}:{localA
     </fieldset>
     <fieldset hidden={tab!=="app"}><legend>Notifications</legend>
       <label className="inline"><input type="checkbox" checked={form.notifications} onChange={async e=>{const want=e.target.checked;change("notifications",want&&"Notification" in window&&(await Notification.requestPermission())==="granted");}}/>Browser mention and reply notifications</label>
+      <label className="inline"><input type="checkbox" checked={form.pingSounds} onChange={e=>change("pingSounds",e.target.checked)}/>Mention and reply sounds</label>
       <label className="inline"><input type="checkbox" checked={form.voiceSounds!==false} onChange={e=>change("voiceSounds",e.target.checked)}/>Voice join and leave sounds</label>
       <div className="join-announcements">
         <h3>Join announcements</h3>
@@ -538,14 +540,18 @@ export default function Community({localAuth=false}:{localAuth?:boolean}={}){
   const chatId=chatChannel?.id??"";
   const draft=drafts[chatId]??"";
   const mention=mentionCursor?.channel===chatId&&mentionCursor.text===draft?mentionAtCursor(draft,mentionCursor.position):undefined;
-  const mentionPeople=mention&&!picker&&mentionRoster?.channel===chatId?mentionRoster.people
-    .filter(p=>p.username.startsWith(mention.query)||p.name.toLowerCase().includes(mention.query)).slice(0,6):[];
+  const mentionPickerOpen=!!mention&&!picker;
+  const suggestEveryone=!!mention?.query&&!picker&&everyoneMention.startsWith(mention.query);
+  const mentionPeople=mention&&!picker&&mentionRoster?.channel===chatId?mentionRoster.people.filter(p=>p.username!==everyoneMention&&
+    (p.username.startsWith(mention.query)||p.name.toLowerCase().includes(mention.query))).slice(0,suggestEveryone?5:6):[];
+  if(suggestEveryone)mentionPeople.push(everyoneSuggestion);
   const activeMention=mentionPeople[Math.min(mentionIndex,mentionPeople.length-1)];
   const viewingHistory=jumpHistory?.channel===chatId?jumpHistory:undefined;
   const gif=gifDraft?.channel===chatId?gifDraft.file:null;
   const files=staged.filter(s=>s.channel===chatId);
   const setDraft=(text:string)=>setDrafts(previous=>({...previous,[chatId]:text}));
   const prefs={...defaults,...accountPreferences(space?.prefs??{}),...(mediaDevices?.userId===personId&&mediaDevices?.devices)};
+  const pingSounds=!!space&&prefs.pingSounds!==false;
   const limit=Number(space?.settings.find(v=>v.key==="bitrate")?.value??0);
   const report=useCallback((message:string)=>{
     const text=friendlyError(message);
@@ -589,7 +595,7 @@ export default function Community({localAuth=false}:{localAuth?:boolean}={}){
     return ()=>window.removeEventListener("hashchange",openLink);
   },[space,report]);
   const load=useCallback(async(id:string,search:string,pins:boolean)=>{
-    const params=new URLSearchParams({channel:id,mentions:"1"});
+    const params=new URLSearchParams({channel:id});
     if(search)params.set("search",search);
     if(pins)params.set("pinned","1");
     return request<History>("history?"+params);
@@ -606,12 +612,38 @@ export default function Community({localAuth=false}:{localAuth?:boolean}={}){
       const unread=!find&&!pinned?spaceRef.current?.channels.find(c=>c.id===chatId)?.unread??0:0;
       setUnreadFrom(unread>0&&unread<data.messages.length?{channel:chatId,id:data.messages[data.messages.length-unread].id}:null);
       cursor.current=data.cursor;
-      setMentionRoster({channel:chatId,people:data.mentionPeople??[]});
       setMessages(data.messages);setHasMore(data.messages.length===50 && !find && !pinned);setReady(chatId);
     }).catch(e=>{if(active)report(e.message);}),find?220:0);
     return ()=>{active=false;clearTimeout(timer);};
   },[chatId,find,pinned,load,report]);
   useEffect(()=>{setPicker(null);},[chatId]);
+  useEffect(()=>{
+    if(!chatId||!mentionPickerOpen)return;
+    let active=true,timer:ReturnType<typeof setTimeout>;
+    const refreshPeople=async()=>{
+      try{
+        const params=new URLSearchParams({channel:chatId});
+        const {people}=await request<{people:MentionPerson[]}>("mentions?"+params);
+        if(active)setMentionRoster({channel:chatId,people});
+      }catch{
+        if(active)setMentionRoster(undefined);
+      }finally{
+        if(active)timer=setTimeout(refreshPeople,5000);
+      }
+    };
+    void refreshPeople();
+    return ()=>{active=false;clearTimeout(timer);};
+  },[chatId,mentionPickerOpen]);
+  useEffect(()=>{
+    if(!auth?.active||!pingSounds)return;
+    const unlock=(event:Event)=>{if(event.isTrusted)prepareChatPing(prefs.output);};
+    window.addEventListener("click",unlock,true);
+    window.addEventListener("keydown",unlock,true);
+    return ()=>{
+      window.removeEventListener("click",unlock,true);
+      window.removeEventListener("keydown",unlock,true);
+    };
+  },[auth?.active,pingSounds,prefs.output]);
   async function jumpTo(id:number,loadContext=false){
     const sequence=++jumpRequest.current;
     const target=document.getElementById("msg-"+id);
@@ -648,8 +680,8 @@ export default function Community({localAuth=false}:{localAuth?:boolean}={}){
     const poll=async()=>{
       polling=true;
       const params=new URLSearchParams();
-      const wantsNotices=!!personId&&prefs.notifications&&typeof Notification!=="undefined"&&Notification.permission==="granted";
-      if(wantsNotices)params.set("notices",noticeCursor.current?.user===personId?String(noticeCursor.current.id):"latest");
+      const browserNotices=prefs.notifications&&typeof Notification!=="undefined"&&Notification.permission==="granted";
+      if(personId&&(pingSounds||browserNotices))params.set("notices",noticeCursor.current?.user===personId?String(noticeCursor.current.id):"latest");
       else noticeCursor.current=undefined;
       const liveCall=voice.call;
       if(ready===chatId&&chatId&&!find&&!pinned){params.set("channel",chatId);params.set("after",String(cursor.current));}
@@ -661,7 +693,8 @@ export default function Community({localAuth=false}:{localAuth?:boolean}={}){
         const result=await request<Update>("poll?"+params);
         if(!active)return;
         if(result.noticeCursor!==undefined&&personId)noticeCursor.current={user:personId,id:result.noticeCursor};
-        if(wantsNotices&&document.hidden){
+        if(pingSounds&&result.notices?.length)playChatPing(prefs.output);
+        if(browserNotices&&document.hidden){
           for(const notice of result.notices??[]){
             const notification=new Notification(notice.channelName,{body:notice.sender+(notice.mentioned?" mentioned you":" replied to you"),tag:"ra-"+notice.id});
             notification.onclick=()=>{
@@ -710,7 +743,7 @@ export default function Community({localAuth=false}:{localAuth?:boolean}={}){
     };
     void poll();
     return ()=>{active=false;clearTimeout(timer);};
-  },[auth?.active,ready,chatId,find,pinned,prefs.notifications,personId,refreshAuth,report,call,voice]);
+  },[auth?.active,ready,chatId,find,pinned,prefs.notifications,pingSounds,prefs.output,personId,refreshAuth,report,call,voice]);
   useEffect(()=>()=>voice.disconnect(),[voice]);
   // Once the app has loaded, fetch what joining a voice room needs (ICE servers and the denoiser model),
   // so a click on a voice channel does not wait for them.
@@ -1181,10 +1214,10 @@ export default function Community({localAuth=false}:{localAuth?:boolean}={}){
         </div></div>
         {unseen>0&&<button type="button" className="jump-present" onClick={()=>{if(feed.current){stick.current=true;feed.current.scrollTop=feed.current.scrollHeight;}setAwayFrom(null);}}>{unseen===1?"1 new message":unseen+" new messages"}<ArrowDown size={15}/></button>}
         {chatChannel&&<div className="compose-area">
-          {activeMention&&!myTimeout&&<div className="chat-picker mention-picker" id="mention-people" role="listbox" aria-label="Mention a person">
+          {activeMention&&!myTimeout&&<div className="chat-picker mention-picker" id="mention-people" role="listbox" aria-label="Mention suggestions">
             {mentionPeople.map(p=><button key={p.id} type="button" id={"mention-"+p.id} role="option" tabIndex={-1}
               aria-selected={p===activeMention} onPointerDown={e=>e.preventDefault()} onClick={()=>insertMention(p)}>
-              <Avatar name={p.name} uid={p.id} has={p.avatar}/><b>{p.name}</b><small>@{p.username}</small>
+              {p===everyoneSuggestion?<Users size={24} aria-hidden="true"/>:<Avatar name={p.name} uid={p.id} has={p.avatar}/>}<b>{p.name}</b><small>@{p.username}</small>
             </button>)}
           </div>}
           {picker==="emoji"&&<EmojiPicker label="Insert emoji" select={insertEmoji} close={()=>{setPicker(null);draftInput.current?.focus();}}/>}
