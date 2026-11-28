@@ -25,7 +25,7 @@ export function parseCommand(text: string): Command | null {
   if (!match) return null;
   const name = match[1].toLowerCase();
   // Quotes around the song are optional: /play "never gonna give you up".
-  const rest = (match[2] ?? "").trim().replace(/^["“”'](.*)["“”']$/s, "$1").trim();
+  const rest = (match[2] ?? "").trim().replace(/^["“”']([\s\S]*)["“”']$/, "$1").trim();
   if (name === "play") return { kind: "play", query: rest };
   if (name === "pause" || name === "unpause" || name === "skip" || name === "queue" || name === "help") return { kind: name };
   if (name === "resume") return { kind: "unpause" };
