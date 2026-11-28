@@ -1,25 +1,64 @@
-﻿name: Deploy RaRRcord to VPS
+name: Deploy RaRRcord to VPS
 
 on:
-  push:
-    branches:
-      - main
+  workflow_run:
+    workflows: [CI]
+    types: [completed]
+    branches: [main]
   workflow_dispatch:
 
-permissions: {}
+permissions:
+  contents: read
 
 concurrency:
   group: rarrcord-production
   cancel-in-progress: false
 
 jobs:
+  validate:
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
+    uses: ./.github/workflows/main.yml
+
   deploy:
-    if: github.ref == 'refs/heads/main'
+    needs: [validate]
+    if: >-
+      always() && (
+        (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && needs.validate.result == 'success') ||
+        (github.event_name == 'workflow_run' && github.event.workflow_run.event == 'push' &&
+          github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.head_branch == 'main' &&
+          github.event.workflow_run.head_repository.id == github.event.repository.id)
+      )
     runs-on: ubuntu-latest
     timeout-minutes: 30
-
+    env:
+      TARGET_SHA: ${{ github.event.workflow_run.head_sha || github.sha }}
     steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.TARGET_SHA }}
+          persist-credentials: false
+      - name: Confirm the validated revision is still main
+        id: revision
+        shell: bash
+        run: |
+          set -euo pipefail
+          current=$(git ls-remote origin refs/heads/main | cut -f1)
+          if [[ "$current" == "$TARGET_SHA" ]]; then
+            echo "deploy=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "::notice::Skipping a superseded main-branch deployment."
+          fi
+
+      - uses: actions/setup-node@v4
+        if: steps.revision.outputs.deploy == 'true'
+        with:
+          node-version: "22"
+          cache: npm
+      - if: steps.revision.outputs.deploy == 'true'
+        run: npm run install:ci
+
       - name: Deploy over SSH
+        if: steps.revision.outputs.deploy == 'true'
         shell: bash
         env:
           VPS_HOST: ${{ secrets.VPS_HOST }}
@@ -29,16 +68,11 @@ jobs:
           VPS_KNOWN_HOSTS: ${{ secrets.VPS_KNOWN_HOSTS }}
         run: |
           set -euo pipefail
-
           mkdir -p ~/.ssh
           chmod 700 ~/.ssh
-
           printf '%s\n' "$VPS_DEPLOY_KEY" > ~/.ssh/deploy_key
           printf '%s\n' "$VPS_KNOWN_HOSTS" > ~/.ssh/known_hosts
-
-          chmod 600 ~/.ssh/deploy_key
-          chmod 600 ~/.ssh/known_hosts
-
+          chmod 600 ~/.ssh/deploy_key ~/.ssh/known_hosts
           ssh \
             -i ~/.ssh/deploy_key \
             -p "$VPS_PORT" \
@@ -48,3 +82,14 @@ jobs:
             -o ServerAliveInterval=30 \
             -o ServerAliveCountMax=5 \
             "$VPS_USER@$VPS_HOST" deploy
+
+      - name: Verify deployed release, HTTP health and WebSocket readiness
+        if: steps.revision.outputs.deploy == 'true'
+        shell: bash
+        env:
+          RARRCORD_SMOKE_BASE: https://rarrcord.api1.ca
+          RARRCORD_SMOKE_COOKIE: ${{ secrets.RARRCORD_SMOKE_COOKIE }}
+        run: |
+          set -euo pipefail
+          RARRCORD_EXPECTED_RELEASE="$(node deploy/vps/release-id.mjs)" \
+          RARRCORD_EXPECTED_COMMIT="$TARGET_SHA" node scripts/realtime-smoke.mjs

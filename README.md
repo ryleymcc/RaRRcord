@@ -1,5 +1,7 @@
 # vinext-starter
 
+RaRRcord’s VPS real-time transport, verification commands and rollout instructions are documented in [docs/realtime.md](docs/realtime.md).
+
 A clean full-stack starter running on [vinext](https://github.com/cloudflare/vinext), with optional Cloudflare D1 and Drizzle support.
 
 ## Sign-in and self-hosting on Cloudflare
