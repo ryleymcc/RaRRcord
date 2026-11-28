@@ -43,8 +43,10 @@ function loadApi() {
 
 export default function MusicPlayer({ room, deaf }: { room: string; deaf: boolean }) {
   const [music, setMusic] = useState<MusicView | null>(null);
-  const [problem, setProblem] = useState("");
-  const [blocked, setBlocked] = useState(false);
+  // Both are tied to the song they're about, so they clear themselves when the song changes
+  // instead of being reset from an effect.
+  const [problem, setProblem] = useState<{ song: string; text: string } | null>(null);
+  const [blockedSong, setBlockedSong] = useState("");
   const host = useRef<HTMLDivElement>(null);
   const player = useRef<Player | null>(null);
   const ready = useRef(false);
@@ -82,7 +84,6 @@ export default function MusicPlayer({ room, deaf }: { room: string; deaf: boolea
     if (!song) return;
     const target = (m.playing ? m.position + (Date.now() + offset.current - m.now) : m.position) / 1000;
     if (p.getVideoData()?.video_id !== song.id) {
-      setProblem("");
       if (m.playing) p.loadVideoById({ videoId: song.id, startSeconds: target });
       else p.cueVideoById({ videoId: song.id, startSeconds: target });
       return;
@@ -96,7 +97,8 @@ export default function MusicPlayer({ room, deaf }: { room: string; deaf: boolea
         // Browsers can refuse to start sound until the page is clicked; offer a button if so.
         window.setTimeout(() => {
           const now = player.current?.getPlayerState();
-          setBlocked(!!latest.current?.playing && now !== PLAYING && now !== BUFFERING);
+          const current = latest.current;
+          setBlockedSong(current?.playing && now !== PLAYING && now !== BUFFERING ? current.queue[0]?.id ?? "" : "");
         }, 2500);
       }
     } else {
@@ -112,7 +114,6 @@ export default function MusicPlayer({ room, deaf }: { room: string; deaf: boolea
       ready.current = false;
       try { player.current?.destroy(); } catch { /* already gone with its card */ }
       player.current = null;
-      setBlocked(false);
       return;
     }
     if (player.current) { sync(); return; }
@@ -134,7 +135,7 @@ export default function MusicPlayer({ room, deaf }: { room: string; deaf: boolea
             sync();
           },
           onStateChange: (e: PlayerEvent) => {
-            if (e.data === PLAYING) setBlocked(false);
+            if (e.data === PLAYING) setBlockedSong("");
             const current = latest.current?.queue[0];
             if (e.data === ENDED && current && reported.current !== current.id + "@" + latest.current?.position) {
               reported.current = current.id + "@" + latest.current?.position;
@@ -144,12 +145,13 @@ export default function MusicPlayer({ room, deaf }: { room: string; deaf: boolea
             if (e.data === PAUSED && latest.current?.playing) window.setTimeout(sync, 1500);
           },
           onError: (e: PlayerEvent) => {
-            setProblem(e.data === 101 || e.data === 150 ? "This song can't be played outside YouTube. Type /skip in Music Bot."
-              : e.data === 100 ? "This video is unavailable. Type /skip in Music Bot." : "The YouTube player hit a problem.");
+            const text = e.data === 101 || e.data === 150 ? "This song can't be played outside YouTube. Type /skip in Music Bot."
+              : e.data === 100 ? "This video is unavailable. Type /skip in Music Bot." : "The YouTube player hit a problem.";
+            setProblem({ song: latest.current?.queue[0]?.id ?? "", text });
           },
         },
       });
-    }).catch((error: Error) => { creating.current = false; setProblem(error.message); });
+    }).catch((error: Error) => { creating.current = false; setProblem({ song: song.id, text: error.message }); });
     // sync reads only refs, so it doesn't need to be a dependency.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [music]);
@@ -171,8 +173,8 @@ export default function MusicPlayer({ room, deaf }: { room: string; deaf: boolea
       <span className="music-title"><small>{music.playing ? "Now playing" : "Paused"}</small><b title={song.title}>{song.title}</b></span>
     </header>
     <div className="music-video" ref={host} />
-    {blocked && <button type="button" className="primary" onClick={() => { player.current?.playVideo(); setBlocked(false); }}>Click to hear the music</button>}
-    {problem && <small className="music-problem" role="alert">{problem}</small>}
+    {blockedSong === song.id && <button type="button" className="primary" onClick={() => { player.current?.playVideo(); setBlockedSong(""); }}>Click to hear the music</button>}
+    {problem?.song === song.id && <small className="music-problem" role="alert">{problem.text}</small>}
     <small className="music-next">{next ? "Up next: " + next.title + (music.total > 2 ? " (+" + (music.total - 2) + " more)" : "") : "Nothing queued next."} Use /play, /pause, /unpause and /skip in Music Bot.</small>
   </aside>;
 }
