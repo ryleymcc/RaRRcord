@@ -135,6 +135,12 @@ type Client = {
   typing: Map<string, { name: string; expires: number }>;
   notices: number | "latest";
   voice?: { channel: string; peer: string; cursor: number };
+  // Round trip of the WebSocket ping/pong heartbeat, smoothed, in milliseconds.
+  rtt?: number;
+  pingSent?: number;
+  // People this connection may see, from its latest presence sync.
+  people: Set<string>;
+  latencySent?: string;
 };
 type Options = {
   origin: string;
@@ -522,10 +528,13 @@ export function installRealtime(server: Server, options: Options) {
         })),
       });
     }
-    if (data.people)
+    if (data.people) {
+      client.people = new Set(data.people.map((person) => person.id));
       send(client, "presence.updated", {
         people: data.people.map(visiblePresence),
       });
+      sendLatency(client, latencySnapshot());
+    }
     if (data.noticeCursor !== undefined) {
       const firstBookmark = client.notices === "latest";
       client.notices = data.noticeCursor;
@@ -620,6 +629,39 @@ export function installRealtime(server: Server, options: Options) {
         ? "idle"
         : person.status;
     return { ...person, status };
+  }
+
+  // Each person's best round trip across their connected devices.
+  function latencySnapshot() {
+    const snapshot = new Map<string, number>();
+    for (const [uid, devices] of users) {
+      let best: number | undefined;
+      for (const device of devices)
+        if (
+          device.rtt !== undefined &&
+          (best === undefined || device.rtt < best)
+        )
+          best = device.rtt;
+      if (best !== undefined) snapshot.set(uid, Math.round(best));
+    }
+    return snapshot;
+  }
+
+  function sendLatency(client: Client, snapshot: Map<string, number>) {
+    if (!client.resumed) return;
+    const people: { id: string; ms: number }[] = [];
+    for (const [id, ms] of snapshot)
+      if (client.people.has(id) || id === client.uid) people.push({ id, ms });
+    const frame = JSON.stringify(people);
+    if (frame === client.latencySent) return;
+    client.latencySent = frame;
+    send(client, "latency.updated", { people });
+  }
+
+  function measure(client: Client) {
+    if (client.ws.readyState !== WebSocket.OPEN) return;
+    client.pingSent = performance.now();
+    client.ws.ping();
   }
 
   function updatePresence() {
@@ -778,6 +820,8 @@ export function installRealtime(server: Server, options: Options) {
       for (const item of payload.subscriptions)
         subscribe(client, item.channel, item.cursor);
       schedule(client, initial);
+      // Take a first latency sample now instead of waiting for the heartbeat.
+      measure(client);
       return;
     }
     if (type === "connection.ping") {
@@ -1036,6 +1080,7 @@ export function installRealtime(server: Server, options: Options) {
             servers: new Set(),
             dms: new Set(),
             typing: new Map(),
+            people: new Set(),
           };
           stats.handshakes++;
           clients.add(client);
@@ -1045,6 +1090,13 @@ export function installRealtime(server: Server, options: Options) {
           updatePresence();
           ws.on("pong", () => {
             client.alive = true;
+            if (client.pingSent === undefined) return;
+            const sample = performance.now() - client.pingSent;
+            client.pingSent = undefined;
+            client.rtt =
+              client.rtt === undefined
+                ? sample
+                : client.rtt * 0.6 + sample * 0.4;
           });
           ws.on("error", () => ws.terminate());
           ws.once("close", () => remove(client));
@@ -1100,12 +1152,14 @@ export function installRealtime(server: Server, options: Options) {
         continue;
       }
       client.alive = false;
-      if (client.ws.readyState === WebSocket.OPEN) client.ws.ping();
+      measure(client);
       schedule(
         client,
         flag.auth | (client.voice ? flag.voice | flag.renew : 0),
       );
     }
+    const snapshot = latencySnapshot();
+    for (const client of clients) sendLatency(client, snapshot);
     // Existing voice leases survive a brief reconnect. Refresh sidebars once a disconnected lease can expire.
     if (voiceExpiry <= Date.now()) {
       voiceExpiry = Infinity;
