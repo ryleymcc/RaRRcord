@@ -50,7 +50,7 @@ export async function request<T>(path:string, input?:object | FormData):Promise<
   const response=await fetch("/api/ra/"+path, input===undefined ? {cache:"no-store"} : {
     method:"POST",headers:input instanceof FormData?undefined:{"content-type":"application/json"},body:input instanceof FormData?input:JSON.stringify(input),
   });
-  const data=await response.json().catch(()=>({error:"Sites did not return an application response. Check your ChatGPT sign-in."})) as T & {error?:string};
+  const data=await response.json().catch(()=>({error:"RaRRcord received an unexpected response. Please try again."})) as T & {error?:string};
   if (!response.ok || data?.error) throw new RequestError(data?.error || "Request failed.",response.status);
   if (path==="session" && data && typeof data==="object" && response.headers.get("x-rarrcord-realtime")==="1") {
     Object.assign(data,{realtime:true});
