@@ -14,7 +14,7 @@ import { canBoost, route, setGain, type Route, loadScreenPreview, loadVolumes, m
 import { accountPreferences, loadMediaDevices, saveMediaDevices, type MediaDevicePreferences } from "./media-device-preferences";
 import { microphoneConstraints, preloadVoice, processVoice, suppressionMode, suppressionModes, type VoiceProcessor } from "./noise-suppression";
 import { VoiceSession, codecs, iceServers, type Call, type Feed, type Metrics, type Participant, type Signal } from "./rtc";
-import { request, defaults, qualities, appLogoUrl, serverPictureUrl, serverBackground, type Channel, type Message, type Person, type Preferences, type ReplyPreview, type Server } from "./ra-client";
+import { request, defaults, qualities, appLogoUrl, serverPictureUrl, serverBackground, type Channel, type DirectMessage, type Message, type Person, type Preferences, type ReplyPreview, type Server } from "./ra-client";
 import { everyoneMention, inlineMarkdown, mentionAppliesTo, mentionAtCursor, mentionsUser, splitMentions } from "../lib/chat-mentions";
 import { messageLink, messageLinkPath, parseMessageLink, parseMessageQuery, splitMessageLinks, type MessageLinkTarget } from "../lib/message-links";
 import Admin from "./ra-admin";
@@ -29,7 +29,7 @@ const everyoneSuggestion:MentionPerson={id:"",name:"Everyone",username:everyoneM
 type History={messages:Message[];cursor:number};
 type Notice={id:number;channel:string;channelName:string;sender:string;mentioned:boolean};
 type RoomMember={channel:string;uid:string;name:string;has_avatar:boolean;cam:number;screen:number;joined?:number};
-type Update={messages?:Message[];cursor?:number;notices?:Notice[];noticeCursor?:number;typing?:{name:string}[];voice?:Participant[]|null;signals?:Signal[];rooms?:RoomMember[];room?:string;moved?:boolean};
+type Update={messages?:Message[];cursor?:number;notices?:Notice[];noticeCursor?:number;typing?:{name:string}[];voice?:Participant[]|null;signals?:Signal[];rooms?:RoomMember[];room?:string;moved?:boolean;directMessages?:DirectMessage[]};
 const day=(v:number)=>new Date(v).toLocaleDateString(undefined,{weekday:"long",month:"long",day:"numeric"});
 const clock=(v:number)=>new Date(v).toLocaleTimeString(undefined,{hour:"numeric",minute:"2-digit"});
 const initials=(s:string)=>s.trim().split(/\s+/).slice(0,2).map(x=>x[0]).join("").toUpperCase();
@@ -39,6 +39,24 @@ const avatarUrl=(id:string)=>"/api/ra/avatar?key="+encodeURIComponent(id);
 function Avatar({name,uid,has,status}:{name:string;uid:string;has?:boolean;status?:string}){
   const color=[...uid].reduce((sum,c)=>sum+c.charCodeAt(0),0)%6;
   return <span className={"avatar hue-"+color}>{has?<img src={avatarUrl(uid)} alt=""/>:initials(name)}{status&&<i className={"presence "+status} title={statusLabel(status)}/>}</span>;
+}
+const dmName=(dm:DirectMessage)=>dm.participants.map(p=>p.name).join(", ")||dm.name;
+const badgeCount=(count:number)=>count>99?"99+":count;
+function ConversationAvatar({dm,presence=false}:{dm:DirectMessage;presence?:boolean}){
+  const person=dm.participants.length===1?dm.participants[0]:undefined;
+  return person?<Avatar name={person.name} uid={person.id} has={person.avatar} status={presence?person.status:undefined}/>
+    :<span className="avatar dm-group-avatar"><Users size={18}/></span>;
+}
+function ConversationList({threads,selected,open}:{threads:DirectMessage[]|null;selected:string;open:(dm:DirectMessage)=>void}){
+  return <nav className="channel-list dm-list" aria-label="Conversations">
+    <h2>Conversations</h2>
+    {!threads&&<p>Loading conversations…</p>}
+    {threads?.length===0&&<p>Your conversations will appear here.</p>}
+    {threads?.map(dm=><button type="button" key={dm.id} className={"channel dm-thread"+(selected===dm.id?" selected":"")+(dm.unread?" unread":"")}
+      aria-current={selected===dm.id||undefined} aria-label={dmName(dm)+(dm.unread?", "+dm.unread+" unread":"")} onClick={()=>open(dm)}>
+      <ConversationAvatar dm={dm} presence/><span>{dmName(dm)}</span>{dm.unread>0&&<b className="badge" aria-hidden="true">{badgeCount(dm.unread)}</b>}
+    </button>)}
+  </nav>;
 }
 type VoiceMember={uid:string;name:string;avatar:boolean;live:boolean;cam:boolean;speaking:boolean};
 // Dragging a person between voice rooms carries their user id under this type.
@@ -444,6 +462,17 @@ export default function Community({localAuth=false}:{localAuth?:boolean}={}){
   const [auth,setAuth]=useState<Auth|null>(null);
   const [space,setSpace]=useState<Workspace|null>(null);
   const [server,setServer]=useState("community");
+  const [inbox,setInbox]=useState(false);
+  const [directMessages,setDirectMessages]=useState<DirectMessage[]|null>(null);
+  const directMessagesRef=useRef<DirectMessage[]>([]);
+  const dmsAt=useRef<number|null>(null);
+  const dmRefreshVersion=useRef(0);
+  const [peopleQuery,setPeopleQuery]=useState("");
+  const peopleSearch=useRef<HTMLInputElement>(null);
+  const focusPeople=useRef(false);
+  const focusDmComposer=useRef("");
+  const [openingDm,setOpeningDm]=useState(false);
+  const dmRequest=useRef(0);
   const [selected,setSelected]=useState("");
   const [messages,setMessages]=useState<Message[]>([]);
   const [jumpHistory,setJumpHistory]=useState<{channel:string;target:number;messages:Message[]}>();
@@ -481,7 +510,7 @@ export default function Community({localAuth=false}:{localAuth?:boolean}={}){
   const [membersPref,setMembersPref]=useState(true);
   const [membersSheet,setMembersSheet]=useState(false);
   // Wide screens keep the member list docked; narrow screens open it as a panel over the chat.
-  const members=wide?membersPref:membersSheet;
+  const members=!inbox&&(wide?membersPref:membersSheet);
   const [mobile,setMobile]=useState(false);
   const [menu,setMenu]=useState<number|null>(null);
   const [errors,setErrors]=useState<{time:number;text:string}[]>([]);
@@ -538,11 +567,18 @@ export default function Community({localAuth=false}:{localAuth?:boolean}={}){
   useEffect(()=>{
     setMediaDevices(personId?{userId:personId,devices:loadMediaDevices(personId)}:undefined);
   },[personId]);
-  const channel=space?.channels.find(c=>c.id===selected);
+  const directMessage=inbox?directMessages?.find(c=>c.id===selected):undefined;
+  const dmsReady=directMessages!==null;
+  const channel=inbox?(directMessage?{...directMessage,name:dmName(directMessage)}:undefined):space?.channels.find(c=>c.id===selected);
   const [linkOrigin]=useState(()=>typeof window==="undefined"?"":window.location.origin);
   const accessibleChannels=space?.channels;
-  const links=useMemo<LinkContext>(()=>({origin:linkOrigin,channels:new Map(accessibleChannels?.map(c=>[c.id,c]))}),[linkOrigin,accessibleChannels]);
+  const links=useMemo<LinkContext>(()=>{
+    const channels=new Map(accessibleChannels?.map(c=>[c.id,c]));
+    for(const dm of directMessages??[])channels.set(dm.id,{...dm,name:dmName(dm)});
+    return {origin:linkOrigin,channels};
+  },[linkOrigin,accessibleChannels,directMessages]);
   const mainStage=stage||channel?.kind==="voice";
+  const peopleView=inbox&&!selected&&!mainStage;
   const voiceRoom=space?.channels.find(c=>c.id===(call?.channel??selected)&&c.kind==="voice");
   const sidechatRoom=mainStage?accessibleChannels?.find(c=>c.id===sidechat&&c.kind==="voice"&&(c.id===selected||c.id===voiceRoom?.id)):undefined;
   const sidechatOpen=!!sidechatRoom;
@@ -568,6 +604,11 @@ export default function Community({localAuth=false}:{localAuth?:boolean}={}){
     if(text!==message)setErrors(list=>[...list.slice(-19),{time:Date.now(),text:message}]);
     setToast(text);
   },[]);
+  const refreshDirectMessages=useCallback(()=>{
+    dmRefreshVersion.current++;
+    dmsAt.current=null;
+    pollNow.current();
+  },[]);
   const [voice]=useState(()=>new VoiceSession(setCall,()=>refreshCall(n=>n+1),report));
   const refreshAuth=useCallback(()=>request<Auth>("session").then(setAuth).catch(e=>setToast(e.message)),[]);
   const refresh=useCallback(()=>request<Workspace>("workspace").then(setSpace),[]);
@@ -582,28 +623,34 @@ export default function Community({localAuth=false}:{localAuth?:boolean}={}){
     if(!space)return;
     const availableServer=space.servers.find(s=>s.id===server)?.id??space.servers[0]?.id;
     if(availableServer&&availableServer!==server)setServer(availableServer);
-    if(space.channels.some(c=>c.id===selected&&(c.server===availableServer||c.kind==="dm")))return;
+    if(inbox||space.channels.some(c=>c.id===selected&&c.server===availableServer))return;
     const first=space.channels.find(c=>c.server===availableServer&&c.kind==="text");
     setSelected(first?.id??"");
     if(selected)setStage(false);
-  },[space,selected,server]);
+  },[space,selected,server,inbox]);
   const openedInitialLink=useRef(false);
   useEffect(()=>{
     if(!space)return;
     const openLink=()=>{
       const target=parseMessageLink(location.hash)??parseMessageQuery(new URLSearchParams(location.search).get("message"));
-      if(!target)return;
-      const link=space.channels.find(c=>c.id===target.channel);
-      if(!link){report("This message’s channel is unavailable.");return;}
+      if(!target)return true;
+      const link=directMessagesRef.current.find(c=>c.id===target.channel)??space.channels.find(c=>c.id===target.channel);
+      if(!link){
+        if(dmsReady)report("This message’s channel is unavailable.");
+        return false;
+      }
+      dmRequest.current++;setOpeningDm(false);
+      setInbox(link.kind==="dm");setMobile(false);setMembersSheet(false);
       setFind("");setPinned(false);setSelected(link.id);
       if(link.server)setServer(link.server);
       setStage(link.kind==="voice");setSidechat(link.kind==="voice"?link.id:"");
       setPermalink({channel:link.id,target:target.id});
+      return true;
     };
-    if(!openedInitialLink.current){openedInitialLink.current=true;openLink();}
+    if(!openedInitialLink.current)openedInitialLink.current=openLink()||dmsReady;
     window.addEventListener("hashchange",openLink);
     return ()=>window.removeEventListener("hashchange",openLink);
-  },[space,report]);
+  },[space,dmsReady,report]);
   const load=useCallback(async(id:string,search:string,pins:boolean)=>{
     const params=new URLSearchParams({channel:id});
     if(search)params.set("search",search);
@@ -613,19 +660,22 @@ export default function Community({localAuth=false}:{localAuth?:boolean}={}){
   useEffect(()=>{
     jumpRequest.current++;
     setJumpHistory(undefined);
-    setReady("");setMessages([]);setReply(null);setEdit(null);setTyping([]);stick.current=true;lastTyping.current=0;
+    setReady("");setMessages([]);setReply(null);setEdit(null);setTyping([]);setAwayFrom(null);stick.current=true;lastTyping.current=0;
     if(!chatId)return;
     let active=true;
     const timer=setTimeout(()=>void load(chatId,find,pinned).then(data=>{
       if(!active)return;
       // Remember where unread messages started, so the divider stays after they're marked read.
-      const unread=!find&&!pinned?spaceRef.current?.channels.find(c=>c.id===chatId)?.unread??0:0;
-      setUnreadFrom(unread>0&&unread<data.messages.length?{channel:chatId,id:data.messages[data.messages.length-unread].id}:null);
+      const unread=spaceRef.current?.channels.find(c=>c.id===chatId)?.unread??0;
+      const dm=directMessagesRef.current.find(c=>c.id===chatId);
+      const firstNew=dm?data.messages.find(m=>m.id>dm.readThrough&&m.uid!==personId)
+        :unread>0&&unread<data.messages.length?data.messages[data.messages.length-unread]:undefined;
+      setUnreadFrom(!find&&!pinned&&firstNew?{channel:chatId,id:firstNew.id}:null);
       cursor.current=data.cursor;
       setMessages(data.messages);setHasMore(data.messages.length===50 && !find && !pinned);setReady(chatId);
     }).catch(e=>{if(active)report(e.message);}),find?220:0);
     return ()=>{active=false;clearTimeout(timer);};
-  },[chatId,find,pinned,load,report]);
+  },[chatId,find,pinned,load,personId,report]);
   useEffect(()=>{setPicker(null);},[chatId]);
   useEffect(()=>{
     if(!chatId||!mentionPickerOpen)return;
@@ -699,10 +749,20 @@ export default function Community({localAuth=false}:{localAuth?:boolean}={}){
       if(liveCall){params.set("peer",liveCall.peer);params.set("signal",String(liveCall.signal));}
       const wantRooms=Date.now()-roomsAt.current>1400;
       if(wantRooms){params.set("rooms","1");roomsAt.current=Date.now();}
+      const dmVersion=dmRefreshVersion.current;
+      if(dmsAt.current===null||Date.now()-dmsAt.current>=2400)params.set("dms","1");
       const began=performance.now();
       try{
         const result=await request<Update>("poll?"+params);
         if(!active)return;
+        if(result.directMessages&&dmVersion===dmRefreshVersion.current){
+          dmsAt.current=Date.now();
+          const next=result.directMessages;
+          if(!dmsReady||JSON.stringify(directMessagesRef.current)!==JSON.stringify(next)){
+            directMessagesRef.current=next;
+            setDirectMessages(next);
+          }
+        }
         if(result.noticeCursor!==undefined&&personId)noticeCursor.current={user:personId,id:result.noticeCursor};
         if(pingSounds&&result.notices?.length)void playChatPing(prefs.output);
         if(browserNotices&&document.hidden){
@@ -754,7 +814,7 @@ export default function Community({localAuth=false}:{localAuth?:boolean}={}){
     };
     void poll();
     return ()=>{active=false;clearTimeout(timer);};
-  },[auth?.active,ready,chatId,find,pinned,prefs.notifications,pingSounds,prefs.output,personId,refreshAuth,report,call,voice]);
+  },[auth?.active,ready,chatId,find,pinned,prefs.notifications,pingSounds,prefs.output,personId,refreshAuth,report,call,voice,dmsReady]);
   useEffect(()=>()=>voice.disconnect(),[voice]);
   // Once the app has loaded, fetch what joining a voice room needs (ICE servers and the denoiser model),
   // so a click on a voice channel does not wait for them.
@@ -806,9 +866,39 @@ export default function Community({localAuth=false}:{localAuth?:boolean}={}){
   },[chatId,mainStage,sidechatOpen]);
   useEffect(()=>{
     if(stick.current && feed.current)feed.current.scrollTop=feed.current.scrollHeight;
+  },[messages,chatId,ready]);
+  const dmAtBottom=channel?.kind==="dm"&&awayFrom===null;
+  const isDirectChat=chatChannel?.kind==="dm";
+  const showingHistory=!!viewingHistory;
+  useEffect(()=>{
     const last=messages.at(-1);
-    if(last && chatId && ready===chatId && !find && !pinned && !viewingHistory && !document.hidden)void request("read",{channel:chatId,id:last.id}).catch(()=>{});
-  },[messages,chatId,ready,find,pinned,!!viewingHistory]);
+    if(!last||!chatId||ready!==chatId||find||pinned||showingHistory)return;
+    if(!isDirectChat){
+      if(!document.hidden)void request("read",{channel:chatId,id:last.id}).catch(()=>{});
+      return;
+    }
+    if(!dmAtBottom)return;
+    const markRead=()=>{
+      const dm=directMessagesRef.current.find(c=>c.id===chatId);
+      if(document.hidden||!dm||dm.readThrough>=last.id)return;
+      void request("read",{channel:chatId,id:last.id}).then(()=>{
+        refreshDirectMessages();
+      }).catch(()=>{});
+    };
+    markRead();
+    document.addEventListener("visibilitychange",markRead);
+    return ()=>document.removeEventListener("visibilitychange",markRead);
+  },[messages,chatId,ready,find,pinned,showingHistory,isDirectChat,dmAtBottom,refreshDirectMessages]);
+  useEffect(()=>{
+    if(peopleView&&focusPeople.current&&peopleSearch.current){
+      peopleSearch.current.focus();
+      focusPeople.current=false;
+    }
+    if(chatId&&ready===chatId&&focusDmComposer.current===chatId){
+      draftInput.current?.focus();
+      focusDmComposer.current="";
+    }
+  },[peopleView,chatId,ready]);
   useEffect(()=>{if(!toast)return;const timer=setTimeout(()=>setToast(""),6500);return ()=>clearTimeout(timer);},[toast]);
   useEffect(()=>{
     if(menu===null)return;
@@ -830,13 +920,56 @@ export default function Community({localAuth=false}:{localAuth?:boolean}={}){
     setModal("admin");
   }
   function openServer(id:string){
+    dmRequest.current++;setOpeningDm(false);
+    focusDmComposer.current="";focusPeople.current=false;
+    setInbox(false);setMobile(false);setMembersSheet(false);
     setServer(id);setStage(false);setServerMenu(false);setFind("");setPinned(false);
     setSelected(space?.channels.find(c=>c.server===id&&c.kind==="text")?.id??"");
   }
+  function openInbox(search=false){
+    dmRequest.current++;setOpeningDm(false);
+    focusDmComposer.current="";focusPeople.current=false;
+    setInbox(true);setSelected("");setStage(false);setServerMenu(false);setFind("");setPinned(false);
+    setMobile(false);setMembersSheet(false);
+    if(search){
+      if(peopleSearch.current)peopleSearch.current.focus();
+      else focusPeople.current=true;
+    }else setPeopleQuery("");
+  }
   function choose(c:Channel){
+    dmRequest.current++;setOpeningDm(false);
+    focusDmComposer.current="";focusPeople.current=false;
+    setInbox(c.kind==="dm");
+    if(c.server)setServer(c.server);
+    if(c.kind==="dm"){setMembersSheet(false);setServerMenu(false);}
     setMobile(false);setFind("");setPinned(false);setSelected(c.id);
     if(c.kind==="voice"){setStage(true);void join(c);}
     else setStage(false);
+  }
+  async function openDirectMessage(users:string[]){
+    const existing=users.length===1?directMessagesRef.current.find(dm=>dm.participants.length===1&&dm.participants[0].id===users[0]):undefined;
+    if(existing){
+      choose(existing);setModal("");
+      focusDmComposer.current=existing.id;
+      if(chatId===existing.id&&ready===chatId&&!find&&!pinned)requestAnimationFrame(()=>{
+        if(focusDmComposer.current===existing.id&&feed.current?.dataset.channel===existing.id){
+          draftInput.current?.focus();
+          focusDmComposer.current="";
+        }
+      });
+      return;
+    }
+    const attempt=++dmRequest.current;
+    setOpeningDm(true);
+    try{
+      const result=await request<{id:string}>("dm",{users});
+      if(attempt!==dmRequest.current)return;
+      setInbox(true);setSelected(result.id);setStage(false);setFind("");setPinned(false);
+      setMobile(false);setMembersSheet(false);setServerMenu(false);setModal("");
+      focusDmComposer.current=result.id;
+      refreshDirectMessages();
+    }catch(e){if(attempt===dmRequest.current)report((e as Error).message);}
+    finally{if(attempt===dmRequest.current)setOpeningDm(false);}
   }
   const join=(c:Channel)=>voice.join(c.id,prefs,limit);
   // Updated after each render so the poll loop always rejoins with the latest settings.
@@ -1052,7 +1185,12 @@ export default function Community({localAuth=false}:{localAuth?:boolean}={}){
       <div className="inline"><a href="/privacy">Privacy</a>{auth&&<button onClick={logout}>Sign out</button>}</div>
     </section></main>;
   }
-  const channels=space?.channels.filter(c=>c.server===server || c.kind==="dm")??[];
+  const channels=space?.channels.filter(c=>c.server===server)??[];
+  const threads=directMessages??[];
+  const unreadDms=threads.filter(c=>c.unread>0);
+  const dmTotal=unreadDms.reduce((total,c)=>total+c.unread,0);
+  const query=peopleQuery.trim().toLowerCase();
+  const people=space?.people.filter(p=>p.id!==personId&&(p.name.toLowerCase().includes(query)||("@"+p.username.toLowerCase()).includes(query)))??[];
   const groups=[...new Set(channels.map(c=>c.category||"Channels"))];
   const avatars=new Map(space?.people.map(p=>[p.id,!!p.avatar])??[]);
   const membersOf=(id:string):VoiceMember[]=>{
@@ -1068,9 +1206,10 @@ export default function Community({localAuth=false}:{localAuth?:boolean}={}){
   const roomSince=(id:string)=>{const times=rooms.filter(r=>r.channel===id&&(r.joined??0)>0).map(r=>r.joined!);return times.length?Math.min(...times):undefined;};
   const currentServer=space?.servers.find(s=>s.id===server);
   const admin=person?.role==="admin";
-  const emptyServer=!!currentServer&&!channels.some(c=>c.server===server);
+  const emptyServer=!!currentServer&&!channels.length;
   const callServer=space?.servers.find(s=>s.id===space.channels.find(c=>c.id===call?.channel)?.server)?.name;
-  const backdrop=channel?.kind==="dm"?undefined:serverBackground(currentServer);
+  // Direct messages belong to no server, so they keep the plain chat colour.
+  const backdrop=inbox?undefined:serverBackground(currentServer);
   const myTimeout=chatChannel?.server&&person?timeoutOf(person.id,chatChannel.server):undefined;
   const callTitle=space?.channels.find(c=>c.id===call?.channel)?.name;
   const feeds=call?.feeds.filter(f=>f.kind!=="voice")??[];
@@ -1089,25 +1228,44 @@ export default function Community({localAuth=false}:{localAuth?:boolean}={}){
   const unseen=awayFrom===null||viewingHistory?0:bounded.filter(m=>m.id>awayFrom&&m.uid!==person?.id).length;
   const sheetOpen=mobile||(!wide&&membersSheet);
   return <div className={"assembly "+(members?"with-members ":"")+(mobile?"mobile-nav ":"")+(prefs.compact?"compact":"")}>
-    <nav className="rail" aria-label="Servers">
-      <div className="rail-item"><button className="mark" aria-label="RaRRcord home" title="Home" onClick={()=>openServer(space?.servers[0]?.id??"community")}>{space?.logo?<img src={appLogoUrl(space.logo)} alt=""/>:"R"}</button></div>
+    <nav className="rail" aria-label="Direct messages and servers">
+      <div className={"rail-item"+(inbox?" selected":"")}>
+        <button type="button" className={"server-pill inbox-pill"+(inbox?" selected":"")} aria-label={"Direct messages"+(dmTotal?", "+dmTotal+" unread":"")} title="Direct messages" aria-current={inbox||undefined} onClick={()=>openInbox()}>
+          {logoVersion?<img src={appLogoUrl(logoVersion)} alt=""/>:<MessageSquare size={23}/>}
+          {dmTotal>0&&<b className="badge" aria-hidden="true">{badgeCount(dmTotal)}</b>}
+        </button>
+      </div>
+      {unreadDms.length>0&&<div className="rail-dms" role="group" aria-label="Unread direct messages">
+        {unreadDms.map(dm=><div key={dm.id} className={"rail-item unread"+(inbox&&selected===dm.id?" selected":"")}>
+          <button type="button" className="rail-dm" title={dmName(dm)} aria-label={dmName(dm)+", "+dm.unread+" unread"} onClick={()=>choose(dm)}>
+            <ConversationAvatar dm={dm}/><b className="badge" aria-hidden="true">{badgeCount(dm.unread)}</b>
+          </button>
+        </div>)}
+      </div>}
       <hr/>
+      <div className="rail-servers">
       {space?.servers.map(s=>{
         // A white pill marks the open server; a short one marks servers with unread messages.
-        const unread=s.id!==server&&space.channels.some(c=>c.server===s.id&&c.unread>0);
-        return <div key={s.id} className={"rail-item"+(s.id===server?" selected":"")+(unread?" unread":"")}><button className={"server-pill"+(s.id===server?" selected":"")} title={s.name} aria-label={s.name+(unread?", unread messages":"")} aria-current={s.id===server||undefined} onClick={()=>openServer(s.id)}>{s.picture?<img src={serverPictureUrl(s.id,s.picture)} alt=""/>:s.icon||initials(s.name)}</button></div>;
+        const active=!inbox&&s.id===server;
+        const unread=!active&&space.channels.some(c=>c.server===s.id&&c.unread>0);
+        return <div key={s.id} className={"rail-item"+(active?" selected":"")+(unread?" unread":"")}><button className={"server-pill"+(active?" selected":"")} title={s.name} aria-label={s.name+(unread?", unread messages":"")} aria-current={active||undefined} onClick={()=>openServer(s.id)}>{s.picture?<img src={serverPictureUrl(s.id,s.picture)} alt=""/>:s.icon||initials(s.name)}</button></div>;
       })}
       {admin&&<div className="rail-item"><button className="server-pill add" aria-label="Manage servers" title="Manage servers" onClick={()=>openAdmin("Servers")}><Plus size={22}/></button></div>}
       <div className="rail-bottom"><IconButton label="Diagnostics" onClick={()=>setModal("diagnostics")}><AudioLines size={19}/></IconButton><IconButton label="Help" onClick={()=>setModal("help")}><CircleHelp size={19}/></IconButton></div>
+      </div>
     </nav>
     <aside className="sidebar">
+      {inbox?<><header className="community-header dm-sidebar-header">
+        <button type="button" onClick={()=>openInbox(true)}><Search size={16}/>Find a person</button>
+      </header>
+      <ConversationList threads={directMessages} selected={selected} open={choose}/></>:<>
       <header className="community-header">
         <button type="button" className="server-menu-button" aria-haspopup="menu" aria-expanded={serverMenu} onClick={()=>setServerMenu(!serverMenu)}><h2>{currentServer?.name??"Community"}</h2>{serverMenu?<X size={18}/>:<ChevronDown size={18}/>}</button>
         {serverMenu&&<><div className="menu-catcher" aria-hidden="true" onClick={()=>setServerMenu(false)}/>
           <div className="server-menu" role="menu" aria-label={(currentServer?.name??"Server")+" menu"} onKeyDown={e=>{if(e.key==="Escape")setServerMenu(false);}} onClick={()=>setServerMenu(false)}>
             {admin&&<button role="menuitem" autoFocus className="accent" onClick={()=>openAdmin()}>Invite people<UserPlus size={17}/></button>}
             {admin&&<button role="menuitem" onClick={()=>openAdmin("Servers")}>Server settings<Settings size={17}/></button>}
-            <button role="menuitem" autoFocus={!admin} onClick={()=>{setDmUsers([]);setModal("dm");}}>New direct message<MessageSquare size={17}/></button>
+            <button role="menuitem" autoFocus={!admin} onClick={()=>openInbox(true)}>New direct message<MessageSquare size={17}/></button>
             <hr/>
             <button role="menuitem" onClick={()=>setModal("settings")}>User settings<Settings size={17}/></button>
             <button role="menuitem" onClick={()=>setModal("help")}>Help<CircleHelp size={17}/></button>
@@ -1118,13 +1276,12 @@ export default function Community({localAuth=false}:{localAuth?:boolean}={}){
         {groups.map(group=><details key={group} open><summary><span>{group}</span><ChevronDown size={12}/>{admin&&channels.some(c=>c.server===server&&(c.category||"Channels")===group)&&<button type="button" className="category-add" aria-label={"Manage channels in "+group} title="Manage channels" onClick={e=>{e.preventDefault();e.stopPropagation();openAdmin("Servers");}}><Plus size={16}/></button>}</summary>{channels.filter(c=>(c.category||"Channels")===group).map(c=>{
           const unread=c.unread>0&&chatId!==c.id;
           const since=c.kind==="voice"?roomSince(c.id):undefined;
-          return <Fragment key={c.id}><div className="channel-row"><button className={"channel "+(selected===c.id?"selected":"")+(unread&&c.kind!=="dm"?" unread":"")+(call?.channel===c.id?" connected":"")+(dropRoom===c.id?" drop-target":"")} onClick={()=>choose(c)} {...(c.kind==="voice"?dropProps(c):undefined)}>
-            {c.kind==="voice"?<Volume2 size={19}/>:c.kind==="private"?<LockKeyhole size={17}/>:<Hash size={19}/>}<span>{c.name}</span>{unread&&c.kind==="dm"&&<b className="badge">{c.unread>99?"99+":c.unread}</b>}{since&&<CallTimer since={since}/>}
+          return <Fragment key={c.id}><div className="channel-row"><button className={"channel "+(selected===c.id?"selected":"")+(unread?" unread":"")+(call?.channel===c.id?" connected":"")+(dropRoom===c.id?" drop-target":"")} onClick={()=>choose(c)} {...(c.kind==="voice"?dropProps(c):undefined)}>
+            {c.kind==="voice"?<Volume2 size={19}/>:c.kind==="private"?<LockKeyhole size={17}/>:<Hash size={19}/>}<span>{c.name}</span>{since&&<CallTimer since={since}/>}
           </button>{admin&&c.server&&<button type="button" className="channel-gear" aria-label={"Edit channel "+c.name} title="Edit channel" onClick={()=>openAdmin("Servers",c.id)}><Settings size={15}/></button>}</div>
           {c.kind==="voice"&&<VoiceMembers members={membersOf(c.id)} movable={canMove(c)} dropProps={dropProps(c)} manage={canMove(c)?manage:undefined}/>}</Fragment>;
         })}</details>)}
-        <button className="channel dm-button" onClick={()=>{setDmUsers([]);setModal("dm");}}><Plus size={16}/><span>New direct message</span></button>
-      </div>
+      </div></>}
       <div className="user-area">
         {call&&<div className="voice-status">
           <div className="voice-status-top">
@@ -1148,13 +1305,13 @@ export default function Community({localAuth=false}:{localAuth?:boolean}={}){
     <main className={"conversation"+(backdrop?" has-backdrop":"")+(mainStage?" voice-view":"")} style={backdrop?{background:backdrop}:undefined}>
       <header className="topbar">
         <span className="mobile-toggle"><IconButton label="Toggle navigation" active={mobile} onClick={()=>{setMembersSheet(false);setMobile(!mobile);}}><Menu size={20}/></IconButton></span>
-        <div className="location-title">{mainStage?<Volume2 size={22}/>:channel?.kind==="private"?<LockKeyhole size={20}/>:<Hash size={22}/>}<h1>{mainStage?callTitle??channel?.name??"Voice room":channel?.name??currentServer?.name??"Community"}</h1></div>
+        <div className="location-title">{mainStage?<Volume2 size={22}/>:directMessage?<ConversationAvatar dm={directMessage} presence/>:inbox?<MessageSquare size={22}/>:channel?.kind==="private"?<LockKeyhole size={20}/>:<Hash size={22}/>}<h1>{mainStage?callTitle??channel?.name??"Voice room":channel?.name??(inbox?"Direct messages":currentServer?.name??"Community")}</h1></div>
         <span className="channel-description">{channel?.description}</span>
         <div className="top-actions">
           {call&&!mainStage&&<button className="subtle" onClick={()=>{setFind("");setPinned(false);setStage(true);}}>View call</button>}
           {mainStage&&voiceRoom&&<button type="button" className={"sidechat-toggle"+(sidechatOpen?" active":"")} aria-expanded={sidechatOpen} aria-controls={sidechatOpen?"voice-sidechat":undefined} aria-label={sidechatOpen?"Close sidechat":"Open sidechat"} title="Sidechat" onClick={()=>setSidechat(sidechatOpen?"":voiceRoom.id)}><MessageSquare size={20}/>{!sidechatOpen&&voiceRoom.unread>0&&<b className="badge">{Math.min(voiceRoom.unread,99)}{voiceRoom.unread>99?"+":""}</b>}</button>}
           {!mainStage&&chatChannel&&<><label className="search"><Search size={16}/><input aria-label="Search messages" value={find} placeholder="Search messages" onChange={e=>setFind(e.target.value)}/></label><IconButton label="Pinned messages" active={pinned} onClick={()=>setPinned(!pinned)}><Pin size={19}/></IconButton></>}
-          <IconButton label="Toggle member list" active={members} onClick={()=>{if(wide)setMembersPref(!membersPref);else{setMobile(false);setMembersSheet(!membersSheet);}}}><Users size={20}/></IconButton>
+          {!inbox&&<IconButton label="Toggle member list" active={members} onClick={()=>{if(wide)setMembersPref(!membersPref);else{setMobile(false);setMembersSheet(!membersSheet);}}}><Users size={20}/></IconButton>}
           {admin&&<IconButton label="Administration" onClick={()=>openAdmin()}><Shield size={19}/></IconButton>}
         </div>
       </header>
@@ -1199,12 +1356,28 @@ export default function Community({localAuth=false}:{localAuth?:boolean}={}){
           </>;
         })()}</div>}
       </div>}
-      {(!mainStage||sidechatOpen)&&<section className={"chat-pane"+(sidechatOpen?" voice-sidechat":"")} id={sidechatOpen?"voice-sidechat":undefined} aria-label={sidechatOpen?"Voice channel sidechat":"Channel chat"}
+      {peopleView&&<section className="dm-directory" aria-labelledby="dm-directory-heading">
+        <div className="dm-directory-inner">
+          {threads.length>0&&<div className="dm-mobile-conversations"><ConversationList threads={threads} selected={selected} open={choose}/></div>}
+          <div className="dm-directory-heading"><h2 id="dm-directory-heading">People</h2>
+            <button type="button" className="subtle" onClick={()=>{setDmUsers([]);setModal("dm");}}><Users size={17}/>New group message</button>
+          </div>
+          <label className="search dm-search"><Search size={18}/><input ref={peopleSearch} aria-label="Search people" placeholder="Search by name or username" value={peopleQuery} onChange={e=>setPeopleQuery(e.target.value)}/></label>
+          {!space?<p>Loading people…</p>:people.length?<ul className="dm-people">
+            {people.map(p=><li key={p.id}><button type="button" disabled={openingDm} aria-label={"Message "+p.name+" (@"+p.username+")"} onClick={()=>void openDirectMessage([p.id])}>
+              <Avatar name={p.name} uid={p.id} has={p.avatar} status={p.status}/><span><b>{p.name}</b><small>@{p.username}</small></span>
+              <MessageSquare className="dm-person-action" size={18}/>
+            </button></li>)}
+          </ul>:<p>{query?"No people match your search.":"There are no other members to message."}</p>}
+        </div>
+      </section>}
+      {inbox&&selected&&!chatChannel&&!mainStage&&<section className="chat-pane" aria-label="Direct message"><div className="blank"><p role="status">Opening conversation…</p></div></section>}
+      {(!mainStage||sidechatOpen)&&(!inbox||chatChannel)&&<section className={"chat-pane"+(sidechatOpen?" voice-sidechat":"")} id={sidechatOpen?"voice-sidechat":undefined} aria-label={sidechatOpen?"Voice channel sidechat":isDirectChat?"Direct message":"Channel chat"}
         onDragEnter={e=>{if(chatChannel&&e.dataTransfer.types.includes("Files")){e.preventDefault();setDragging(true);}}}
         onDragOver={e=>{if(chatChannel&&e.dataTransfer.types.includes("Files"))e.preventDefault();}}
         onDragLeave={e=>{if(!e.currentTarget.contains(e.relatedTarget as Node))setDragging(false);}}
         onDrop={e=>{setDragging(false);const list=Array.from(e.dataTransfer.files);if(chatChannel&&list.length){e.preventDefault();stageFiles(list);}}}>
-        {dragging&&<div className="drop-zone" aria-hidden="true"><Paperclip size={28}/><b>Drop to attach to #{chatChannel?.name}</b></div>}
+        {dragging&&<div className="drop-zone" aria-hidden="true"><Paperclip size={28}/><b>Drop to attach to {isDirectChat?"":"#"}{chatChannel?.name}</b></div>}
         {sidechatOpen&&<header className="sidechat-header"><h2>{sidechatRoom.name} sidechat</h2><IconButton label="Close sidechat" onClick={()=>setSidechat("")}><X size={17}/></IconButton></header>}
         {viewingHistory&&<button type="button" className="history-return" onClick={closeJumpHistory}>
           <ArrowDown size={15}/>{find?"Back to search results":pinned?"Back to pinned messages":"Back to latest messages"}
@@ -1216,7 +1389,7 @@ export default function Community({localAuth=false}:{localAuth?:boolean}={}){
         }}><div className="feed-inner" ref={feedInner}>
           {!viewingHistory&&hasMore&&bounded.length>=50&&<button className="older" onClick={earlier}>Load earlier messages</button>}
           {!bounded.length&&chatId&&ready!==chatId&&<div className="skeleton-feed" aria-label="Loading messages">{[72,48,90,60,36].map((w,i)=><div key={i} className="skeleton-message"><span className="skeleton avatar-skel"/><div><span className="skeleton" style={{width:"18%"}}/><span className="skeleton" style={{width:w+"%"}}/></div></div>)}</div>}
-          {!bounded.length&&!(chatId&&ready!==chatId)&&<div className="blank"><span className="empty-icon">{sidechatOpen?<MessageSquare size={26}/>:<Hash size={26}/>}</span><h2>{!chatChannel?(emptyServer?"No channels yet":"Welcome to RaRRcord"):find?"No matching messages":pinned?"No pinned messages":chatChannel.name}</h2>{(!chatId||ready===chatId)&&<p>{!chatChannel?(emptyServer?"This server has no channels you can open.":"Choose a channel to get started."):find?"Try another search.":pinned?"Pinned messages will appear here.":"Start the conversation."}</p>}{!chatChannel&&emptyServer&&admin&&<button className="primary" onClick={()=>openAdmin("Servers")}>Manage channels</button>}</div>}
+          {!bounded.length&&!(chatId&&ready!==chatId)&&<div className="blank"><span className="empty-icon">{sidechatOpen||isDirectChat?<MessageSquare size={26}/>:<Hash size={26}/>}</span><h2>{!chatChannel?(emptyServer?"No channels yet":"Welcome to RaRRcord"):find?"No matching messages":pinned?"No pinned messages":chatChannel.name}</h2>{(!chatId||ready===chatId)&&<p>{!chatChannel?(emptyServer?"This server has no channels you can open.":"Choose a channel to get started."):find?"Try another search.":pinned?"Pinned messages will appear here.":"Start the conversation."}</p>}{!chatChannel&&emptyServer&&admin&&<button className="primary" onClick={()=>openAdmin("Servers")}>Manage channels</button>}</div>}
           {bounded.map((m,i)=><MessageRow key={m.id} m={m} channel={chatId} links={links} previous={bounded[i-1]} replyTo={m.reply?byId.get(m.reply):undefined}
             me={personId} username={person?.username} admin={person?.role==="admin"} menuOpen={menu===m.id} unreadStart={!viewingHistory&&unreadFrom?.channel===chatId&&unreadFrom.id===m.id} actions={rowActions}/>)}
           {!viewingHistory&&ready===chatId&&!find&&!pinned&&outbox.filter(p=>p.channel===chatId).map((p,i,list)=><div key={p.id} className="pending-message" inert aria-label="Sending">
@@ -1280,13 +1453,13 @@ export default function Community({localAuth=false}:{localAuth?:boolean}={}){
     {members&&<aside className="members-pane"><div className="members-title"><h2>Members</h2><span>{space?.people.length??""}</span></div>
       {!space&&<div className="skeleton-list members-skel" aria-label="Loading members">{[55,70,45,60].map((w,i)=><div key={i}><span className="skeleton avatar-skel"/><span className="skeleton" style={{width:w+"%"}}/></div>)}</div>}
       {["online","offline"].map(group=>{const people=space?.people.filter(p=>group==="offline"?p.status==="offline":p.status!=="offline")??[];return <section key={group} className={"member-group "+group}><h3>{group==="online"?"Online":"Offline"} — {people.length}</h3>{people.map(p=><details className="member" key={p.id}><summary><Avatar name={p.name} uid={p.id} has={p.avatar} status={p.status}/><span><b>{p.name}</b><small>@{p.username}{p.role==="admin"?" · Admin":""}{timeoutOf(p.id)?" · Timed out":""}</small></span></summary>
-        {p.id!==person?.id&&<div className="member-menu"><button onClick={()=>{setDmUsers([p.id]);setModal("dm");}}>Message</button><button onClick={async()=>{try{await request("block",{users:[p.id]});report("Member blocked.");}catch(e){report((e as Error).message);}}}>Block</button><button onClick={()=>void request("block",{users:[p.id],remove:true}).then(()=>report("Member unblocked.")).catch(e=>report(e.message))}>Unblock</button>{space?.moderates?.includes(server)&&p.role!=="admin"&&<button onClick={()=>manage(p.id)}>Moderate</button>}</div>}
+        {p.id!==person?.id&&<div className="member-menu"><button disabled={openingDm} onClick={()=>void openDirectMessage([p.id])}>Message</button><button onClick={async()=>{try{await request("block",{users:[p.id]});report("Member blocked.");}catch(e){report((e as Error).message);}}}>Block</button><button onClick={()=>void request("block",{users:[p.id],remove:true}).then(()=>report("Member unblocked.")).catch(e=>report(e.message))}>Unblock</button>{space?.moderates?.includes(server)&&p.role!=="admin"&&<button onClick={()=>manage(p.id)}>Moderate</button>}</div>}
       </details>)}</section>;})}
     </aside>}
     {sheetOpen&&<div className="scrim" aria-hidden="true" onClick={()=>{setMobile(false);setMembersSheet(false);}}/>}
     <div className="toast-region" role="status" aria-live="polite">{toast&&<div className="toast">{toast}<IconButton label="Dismiss" onClick={()=>setToast("")}><X size={16}/></IconButton></div>}</div>
     <ConfirmHost/>
-    {modal&&<Modal key={modal} wide={modal==="admin"} className={modal==="switch"?"switch-dialog":""} onClose={()=>setModal("")} title={modal==="moderate"?"Moderate "+(space?.people.find(p=>p.id===moderating)?.name??"member"):({admin:"Administration",settings:"User settings",diagnostics:"Connection diagnostics",dm:"Direct message",help:"RaRRcord help",switch:"Jump to"} as Record<string,string>)[modal]}>
+    {modal&&<Modal key={modal} wide={modal==="admin"} className={modal==="switch"?"switch-dialog":""} onClose={()=>{if(modal==="dm"){dmRequest.current++;setOpeningDm(false);}setModal("");}} title={modal==="moderate"?"Moderate "+(space?.people.find(p=>p.id===moderating)?.name??"member"):({admin:"Administration",settings:"User settings",diagnostics:"Connection diagnostics",dm:"New group message",help:"RaRRcord help",switch:"Jump to"} as Record<string,string>)[modal]}>
       {modal==="settings"&&person&&<><UserSettings key={person.id} localAuth={localAuth} person={person} prefs={prefs} limit={limit} save={devices=>{setMediaDevices({userId:person.id,devices});void refresh();void refreshAuth();setModal("");report(call?"Settings saved. Rejoin the call to apply media changes.":"Settings saved.");}} report={report} signOut={logout}/></>}
       {modal==="diagnostics"&&<Diagnostics call={call} latency={latency} errors={errors}/>}
       {modal==="moderate"&&space&&(()=>{
@@ -1299,16 +1472,16 @@ export default function Community({localAuth=false}:{localAuth?:boolean}={}){
           done={message=>{roomsAt.current=0;void refresh();setModal("");setToast(message);}} report={report}/>;
       })()}
       {modal==="admin"&&space&&<Admin space={space} server={server} initialTab={adminView.tab} initialChannelId={adminView.channelId} report={report} refresh={refresh}/>}
-      {modal==="dm"&&<form className="settings-form" onSubmit={async e=>{e.preventDefault();try{const result=await request<{id:string}>("dm",{users:dmUsers});await refresh();setSelected(result.id);setStage(false);setModal("");}catch(e){report((e as Error).message);}}}>
-        {space?.people.filter(p=>p.id!==person?.id).map(p=><label className="inline" key={p.id}><input type="checkbox" checked={dmUsers.includes(p.id)} onChange={e=>setDmUsers(prev=>e.target.checked?[...prev,p.id]:prev.filter(id=>id!==p.id))}/>{p.name}</label>)}
-        <button className="primary" disabled={!dmUsers.length}>Open conversation</button>
+      {modal==="dm"&&<form className="settings-form" onSubmit={e=>{e.preventDefault();void openDirectMessage(dmUsers);}}>
+        {space?.people.filter(p=>p.id!==person?.id).map(p=><label className="inline" key={p.id}><input type="checkbox" checked={dmUsers.includes(p.id)} disabled={openingDm||(dmUsers.length===8&&!dmUsers.includes(p.id))} onChange={e=>setDmUsers(prev=>e.target.checked?[...prev,p.id]:prev.filter(id=>id!==p.id))}/>{p.name}</label>)}
+        <button className="primary" disabled={openingDm||dmUsers.length<2}>Open conversation</button>
       </form>}
       {modal==="help"&&<div className="settings-form"><p>Select a text channel to send messages or a voice room to connect. Joining a voice room starts your microphone with your browser’s permission. Use the call controls for your microphone, camera and screen.</p><p>Use Shift + Enter for a new line. Open User settings to configure capture and push to talk.</p>
         <dl className="shortcuts"><dt><kbd>Ctrl</kbd> <kbd>K</kbd></dt><dd>Jump to a channel or person</dd><dt><kbd>↑</kbd></dt><dd>Edit your last message (empty message box)</dd><dt><kbd>Esc</kbd></dt><dd>Cancel a reply or edit, close menus and dialogs</dd><dt>Right-click or long-press</dt><dd>Message actions</dd></dl>
         <a href="/privacy">Privacy</a></div>}
-      {modal==="switch"&&space&&<QuickSwitcher channels={space.channels} servers={space.servers} people={space.people} me={person?.id}
-        openChannel={c=>{setModal("");if(c.server)setServer(c.server);choose(c);}}
-        openPerson={async p=>{setModal("");try{const result=await request<{id:string}>("dm",{users:[p.id]});await refresh();setSelected(result.id);setStage(false);}catch(e){report((e as Error).message);}}}/>}
+      {modal==="switch"&&space&&<QuickSwitcher channels={[...space.channels.filter(c=>c.kind!=="dm"),...threads.map(c=>({...c,name:dmName(c)}))]} servers={space.servers} people={space.people} me={person?.id}
+        openChannel={c=>{setModal("");choose(c);}}
+        openPerson={p=>{setModal("");void openDirectMessage([p.id]);}}/>}
     </Modal>}
   </div>;
 }

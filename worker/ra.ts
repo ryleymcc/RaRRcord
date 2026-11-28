@@ -331,7 +331,19 @@ async function route(request:Request, env:Cloudflare.Env):Promise<Response> {
       // Everyone currently in a voice room this viewer can see, for the channel sidebar.
       result.rooms=await all("SELECT v.channel,v.uid,u.name,u.avatar IS NOT NULL AS has_avatar,v.cam,v.screen,v.joined FROM voice v JOIN users u ON v.uid=u.id JOIN channels c ON v.channel=c.id WHERE v.expires>? AND u.state='approved' AND c.kind='voice' AND "+channelAccess("c")+" AND "+channelAccess("c").replace("ca.uid=?","ca.uid=v.uid").replace("?='admin'","u.role='admin'").replace("ma.uid=?","ma.uid=v.uid")+" AND NOT EXISTS (SELECT 1 FROM blocks b WHERE (b.uid=? AND b.blocked=v.uid) OR (b.uid=v.uid AND b.blocked=?)) ORDER BY v.joined,u.name COLLATE NOCASE,v.uid",now,...access,id,id);
     };
-    await Promise.all([seen,chat(),call(),rooms(),notices()]);
+    const directMessages=async ()=>{
+      if (!q.has("dms")) return;
+      const rows=await all<Channel & {participants:string}>(`SELECT c.*, COALESCE(r.mid,0) readThrough,
+        (SELECT COUNT(*) FROM messages m WHERE m.channel=c.id AND m.id>COALESCE(r.mid,0) AND m.deleted=0 AND m.uid<>?) unread,
+        COALESCE((SELECT MAX(m.id) FROM messages m WHERE m.channel=c.id AND m.deleted=0),0) lastMessage,
+        (SELECT json_group_array(json_object('id',u.id,'name',u.name,'username',u.username,'avatar',u.avatar IS NOT NULL,
+          'status',CASE WHEN u.seen<? OR u.state<>'approved' THEN 'offline' ELSE u.status END))
+          FROM channel_members cm JOIN users u ON u.id=cm.uid WHERE cm.channel=c.id AND cm.uid<>?) participants
+        FROM channels c JOIN channel_members own ON own.channel=c.id AND own.uid=?
+        LEFT JOIN reads r ON r.channel=c.id AND r.uid=own.uid WHERE c.kind='dm' ORDER BY lastMessage DESC,c.name,c.id`,id,now-25000,id,id);
+      result.directMessages=rows.map(row=>({...row,participants:JSON.parse(row.participants)}));
+    };
+    await Promise.all([seen,chat(),call(),rooms(),notices(),directMessages()]);
     return json(result);
   }
   if (path==="ice" && !write) {

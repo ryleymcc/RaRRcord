@@ -1,6 +1,12 @@
 import {backgroundGradients,type BackgroundGradient} from "../lib/backgrounds.ts";
 export type Person = {id:string; name:string; username:string; avatar?:boolean; role:string; state?:string; status:string};
 export type Channel = {id:string; server:string|null; kind:string; name:string; category:string; description:string; permission:string; position:number; unread:number;allowed?:string[]};
+export type DirectMessage = Channel & {
+  kind:"dm";
+  lastMessage:number;
+  readThrough:number;
+  participants:Pick<Person,"id"|"name"|"username"|"avatar"|"status">[];
+};
 export type Server = {id:string; name:string; icon?:string; picture?:string|null; background?:string|null; background_fill?:string; background_dim?:number};
 // The version tag changes whenever the picture does, so a new upload is not hidden by the browser cache.
 export const serverPictureUrl=(id:string,version:string)=>"/api/ra/servericon?key="+encodeURIComponent(id)+"&v="+encodeURIComponent(version);

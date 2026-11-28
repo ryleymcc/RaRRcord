@@ -355,6 +355,42 @@ test("names cannot hide characters or copy another member, and group DMs respect
   await a("message",{input:{channel:dm,id:mid,action:"react",emoji:"👍"},expect:403});
 });
 
+test("DM inbox shows only your conversations, ordered by activity with per-account unread counts",async()=>{
+  const {visitor}=fixture();
+  const owner=visitor("dm-test-owner","owner@example.test");
+  const alice=visitor("dm-test-alice"), bob=visitor("dm-test-bob");
+  await owner("enroll",{input:{username:"dmowner",name:"DM Owner"}});
+  for(const [id,client,username,name] of [
+    ["dm-test-alice",alice,"dmalice","Alice"],["dm-test-bob",bob,"dmbob","Bob"],
+  ]){
+    await client("enroll",{input:{username,name}});
+    await owner("admin",{input:{action:"account",target:id,state:"approved",role:"member"}});
+    await client("enroll",{input:{}});
+  }
+  const {id:withAlice}=await owner("dm",{input:{users:["dm-test-alice"]}});
+  const {id:withBob}=await owner("dm",{input:{users:["dm-test-bob"]}});
+  assert.equal((await alice("dm",{input:{users:["dm-test-owner"]}})).id,withAlice);
+  await alice("message",{input:{channel:withAlice,text:"First DM"}});
+  await bob("message",{input:{channel:withBob,text:"Most recent DM"}});
+  const list=async client=>(await client("poll?dms=1")).directMessages;
+  let threads=await list(owner);
+  assert.deepEqual(threads.map(({id,unread})=>[id,unread]),[[withBob,1],[withAlice,1]]);
+  assert.deepEqual(threads[1].participants.map(p=>p.name),["Alice"]);
+  const [fromAlice]=await list(alice);
+  assert.equal(fromAlice.id,withAlice);
+  assert.equal(fromAlice.unread,0);
+  assert.equal(fromAlice.participants[0].name,"DM Owner");
+  await alice("history?channel="+withBob,{expect:404});
+  await owner("read",{input:{channel:withBob,id:threads[0].lastMessage}});
+  threads=await list(owner);
+  assert.deepEqual(threads.map(c=>c.unread),[0,1]);
+  assert.equal(threads[0].readThrough,threads[0].lastMessage);
+  assert.equal((await list(bob))[0].readThrough,0);
+  const {id:group}=await owner("dm",{input:{users:["dm-test-alice","dm-test-bob"]}});
+  assert.deepEqual((await list(bob)).find(c=>c.id===group).participants.map(p=>p.name).sort(),["Alice","DM Owner"]);
+  assert.equal((await owner("poll")).directMessages,undefined);
+});
+
 test("deleting a channel or server removes its messages and files",async()=>{
   const {visitor,objects}=fixture();
   const owner=visitor("owner");
