@@ -3,11 +3,11 @@
 import { useState, type KeyboardEvent } from "react";
 import { request } from "./ra-client";
 
-// Lives inside the User settings form, so it cannot be a <form> of its own. Enter in any field
+// Shown in User settings > Profile. Lives inside the settings form, so it cannot be a <form> of its own. Enter in any field
 // changes the password instead of saving the other settings.
-export default function PasswordSettings({ username, hidden, report }: {
+export default function PasswordSettings({ username, localAuth, report }: {
   username: string;
-  hidden: boolean;
+  localAuth: boolean;
   report: (message: string) => void;
 }) {
   const [current, setCurrent] = useState("");
@@ -42,7 +42,11 @@ export default function PasswordSettings({ username, hidden, report }: {
     if (e.key === "Enter") { e.preventDefault(); void submit(); }
   };
 
-  return <fieldset hidden={hidden} className="password-settings"><legend>Change password</legend>
+  if (!localAuth) return <div className="password-settings"><h3>Change password</h3>
+    <small>Your password is managed by the service you sign in with, so it can't be changed here.</small>
+  </div>;
+
+  return <div className="password-settings"><h3>Change password</h3>
     <p>Username: <b>{username}</b></p>
     {/* Lets password managers save the new password against the right account. */}
     <input type="text" name="username" autoComplete="username" value={username} readOnly hidden />
@@ -51,5 +55,5 @@ export default function PasswordSettings({ username, hidden, report }: {
     <label>Confirm new password<input type="password" autoComplete="new-password" maxLength={128} value={confirm} onChange={e => setConfirm(e.target.value)} onKeyDown={onEnter} /></label>
     {message && <small role={message.ok ? "status" : "alert"} className={message.ok ? "" : "error"}>{message.text}</small>}
     <button type="button" className="primary" disabled={busy || !current || !next || !confirm} onClick={() => void submit()}>{busy ? "Changing…" : "Change password"}</button>
-  </fieldset>;
+  </div>;
 }
