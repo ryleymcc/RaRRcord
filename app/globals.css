@@ -584,6 +584,17 @@ kbd{font:600 .78rem var(--font-body);padding:1px 6px;border:1px solid var(--edge
 .stage-grid.speaker>.stage-tile{aspect-ratio:auto}
 .stage-grid.speaker>:first-child{grid-column:1/-1;min-height:220px}
 .stage-grid.speaker>:not(:first-child) .avatar{width:44px;height:44px;font-size:1rem}
+/* Two or more screen shares: shares fill the stage at the largest equal 16:9 size (width from useBestFit), people sit in a strip below. */
+.stage-grid.screen-split{display:flex;flex-direction:column;gap:8px;overflow:hidden}
+.screen-fit{flex:1;min-height:0;display:flex;flex-wrap:wrap;justify-content:center;align-content:center;gap:8px;overflow:hidden}
+.screen-fit>.stage-tile{flex:none;width:var(--tile-w,0);aspect-ratio:16/9}
+.people-strip{flex:none;display:flex;justify-content:safe center;gap:8px;overflow-x:auto;padding-bottom:2px}
+.people-strip>.stage-tile{flex:none;width:208px;height:117px}
+.people-strip>.stage-tile .avatar{width:44px;height:44px;font-size:1rem}
+.people-strip>.stage-tile .tile-label{left:4px;bottom:4px;max-width:calc(100% - 8px);font-size:.75rem;padding:2px 6px}
+.people-strip>.stage-tile .tile-actions{top:4px;right:4px;left:4px;gap:4px}
+.people-strip>.stage-tile .tile-actions button{padding:3px 6px;font-size:.72rem}
+.people-strip>.stage-tile .volume input{width:64px}
 .stage-tile{position:relative;display:grid;place-items:center;min-width:0;overflow:hidden;background:#18191cf0;border-radius:var(--r);box-shadow:inset 0 0 0 1px var(--edge);transition:box-shadow .12s}
 .stage-tile.speaking{box-shadow:inset 0 0 0 2px var(--green)}
 .stage-tile .avatar{width:80px;height:80px;border-radius:50%;font-size:1.6rem}
