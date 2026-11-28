@@ -432,7 +432,6 @@ function UserSettings({person,prefs,limit,save,report,signOut,localAuth}:{localA
       <PasswordSettings username={person.username} localAuth={localAuth} report={report}/>
       <button type="button" className="signout" onClick={signOut}>Sign out</button>
     </fieldset>
-    {localAuth&&<PasswordSettings username={person.username} hidden={tab!=="password"} report={report}/>}
     {tab==="appearance"&&<><AppearanceSettings compact={form.compact} onCompactChange={compact=>change("compact",compact)}/>
       <fieldset><legend>Connection</legend>
         <label className="inline"><input type="checkbox" checked={form.showPing!==false} onChange={e=>change("showPing",e.target.checked)}/>Show everyone’s ping next to their name</label>
