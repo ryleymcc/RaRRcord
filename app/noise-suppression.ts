@@ -30,6 +30,9 @@ export function microphoneConstraints(prefs: Preferences, modelAvailable = workl
   return {
     audio: {
       deviceId: prefs.input ? { exact: prefs.input } : undefined,
+      // Opus and both denoisers work at 48 kHz mono; asking for it avoids an extra resample of a 44.1 kHz or stereo device.
+      sampleRate: { ideal: 48000 },
+      channelCount: { ideal: 1 },
       noiseSuppression: mode !== "off" && !model,
       echoCancellation: prefs.echo,
       autoGainControl: prefs.gain,
@@ -75,7 +78,7 @@ export function preloadVoice(prefs: Preferences) {
   const strong = mode === "strong";
   void binary(strong ? "gtcrn.wasm" : simd() ? "rnnoise_simd.wasm" : "rnnoise.wasm").catch(() => {});
   // Warms the HTTP cache for the worklet scripts that addModule loads.
-  for (const name of [strong ? "gtcrn-worklet.js" : "rnnoise-worklet.js", "voice-gate-worklet.js"]) void fetch(base + name).catch(() => {});
+  for (const name of [...(strong ? ["gtcrn-worklet.js", "fullband-worklet.js"] : ["rnnoise-worklet.js"]), "voice-gate-worklet.js"]) void fetch(base + name).catch(() => {});
   void fetch("/voice/speaking-meter-worklet.js").catch(() => {});
 }
 const simd = () => WebAssembly.validate(new Uint8Array([0, 97, 115, 109, 1, 0, 0, 0, 1, 5, 1, 96, 0, 1, 123, 3, 2, 1, 0, 10, 10, 1, 8, 0, 65, 0, 253, 15, 253, 98, 11]));
@@ -99,6 +102,7 @@ export async function processVoice(raw: MediaStream, prefs: Preferences, prepare
       strong ? binary("gtcrn.wasm") : binary(simd() ? "rnnoise_simd.wasm" : "rnnoise.wasm"),
       context.audioWorklet.addModule(base + (strong ? "gtcrn-worklet.js" : "rnnoise-worklet.js")),
       context.audioWorklet.addModule(base + "voice-gate-worklet.js"),
+      strong ? context.audioWorklet.addModule(base + "fullband-worklet.js") : undefined,
     ]);
     // Lets the caller load its own worklets (the speaking meter) into this context alongside the models.
     prepare?.(context);
@@ -113,7 +117,15 @@ export async function processVoice(raw: MediaStream, prefs: Preferences, prepare
     });
     const destination = context.createMediaStreamDestination();
     destination.channelCount = 1;
-    source.connect(highpass).connect(denoiser).connect(gate).connect(destination);
+    source.connect(highpass).connect(denoiser);
+    if (strong) {
+      // GTCRN runs at 16 kHz and drops everything above 8 kHz; this adds the microphone's own highs back (see the worklet).
+      const fullband = new AudioWorkletNode(context, "rarrcord-fullband", { numberOfInputs: 2, channelCount: 1, channelCountMode: "explicit" });
+      highpass.connect(fullband, 0, 0);
+      denoiser.connect(fullband, 0, 1);
+      fullband.connect(gate);
+    } else denoiser.connect(gate);
+    gate.connect(destination);
     void context.resume();
     const stream = destination.stream;
     const [input] = raw.getAudioTracks(), [output] = stream.getAudioTracks();

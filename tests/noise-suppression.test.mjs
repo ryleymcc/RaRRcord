@@ -17,7 +17,7 @@ test("the browser suppressor is turned off only when a model replaces it",()=>{
   assert.equal(audio({suppression:"strong"},false).noiseSuppression,true);
   assert.equal(audio({suppression:"browser"},true).noiseSuppression,true);
   assert.equal(audio({suppression:"off"},true).noiseSuppression,false);
-  assert.deepEqual(audio({input:"usb",echo:false,gain:false},true),{deviceId:{exact:"usb"},noiseSuppression:false,echoCancellation:false,autoGainControl:false});
+  assert.deepEqual(audio({input:"usb",echo:false,gain:false},true),{deviceId:{exact:"usb"},sampleRate:{ideal:48000},channelCount:{ideal:1},noiseSuppression:false,echoCancellation:false,autoGainControl:false});
 });
 
 test("without AudioWorklet the raw microphone is sent unchanged",async()=>{

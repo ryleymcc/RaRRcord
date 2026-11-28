@@ -69,7 +69,7 @@ test("smooth codec preference puts a hardware encoder that keeps up first", () =
 
 test("display capture asks for system audio without voice processing", () => {
   const options=displayMediaOptions(screenShareSettings(defaults,0));
-  assert.deepEqual(options.audio,{echoCancellation:false,noiseSuppression:false,autoGainControl:false});
+  assert.deepEqual(options.audio,{echoCancellation:false,noiseSuppression:false,autoGainControl:false,channelCount:{ideal:2}});
   assert.equal(options.systemAudio,"include");
   assert.equal(options.selfBrowserSurface,"exclude");
   assert.equal(options.video.displaySurface,"monitor");
