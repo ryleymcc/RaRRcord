@@ -53,8 +53,17 @@ jobs:
       - run: npm run build
       - name: Validate migrations and run real WebSocket integration tests
         run: npm run test:integration
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v4
       - name: Build the production Docker image
-        run: docker build -f Dockerfile.rarrcord -t rarrcord:websocket-test .
+        uses: docker/build-push-action@v7
+        with:
+          context: .
+          file: Dockerfile.rarrcord
+          tags: rarrcord:websocket-test
+          load: true
+          cache-from: type=gha,scope=rarrcord-production
+          cache-to: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && 'type=gha,scope=rarrcord-production,ignore-error=true,timeout=1m' || '' }}
       - name: Verify startup, migrations, health and an authenticated WebSocket handshake in Docker
         run: bash scripts/realtime-container-smoke.sh rarrcord:websocket-test
 
