@@ -57,6 +57,13 @@
       "when": 1795907574858,
       "tag": "0008_music_bot",
       "breakpoints": true
+    },
+    {
+      "idx": 8,
+      "version": "6",
+      "when": 1795990000000,
+      "tag": "0009_music_search",
+      "breakpoints": true
     }
   ]
 }

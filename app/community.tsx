@@ -5,6 +5,7 @@ import { ConfirmHost, Modal, confirmAction } from "./dialog";
 import AppearanceSettings from "./appearance-settings";
 import PasswordSettings from "./password-settings";
 import MusicPlayer from "./music-player";
+import { useSlashCommands } from "./slash-commands";
 import { friendlyError } from "./friendly-error";
 import { useMedia } from "./use-media";
 import { useBestFit } from "./fit-grid";
@@ -1426,6 +1427,11 @@ export default function Community({localAuth=false}:{localAuth?:boolean}={}){
   const shareCount=(call?.feeds.filter(f=>f.kind==="screen").length??0)+(screenPreview&&(call?.screenPreview??call?.local.get("screen"))?1:0);
   const splitShares=!speaker&&shareCount>1;
   const [fitRef,fit]=useBestFit(splitShares?shareCount:0);
+  // "/" commands and live YouTube results for the music bot. Picking a video puts its /play link in
+  // the box and sends it once React has drawn the new text.
+  const slash=useSlashCommands({draft,enabled:!!chatChannel&&chatChannel.kind!=="dm"&&!(chatChannel.server&&person&&timeoutOf(person.id,chatChannel.server))&&!edit,
+    setDraft:text=>{changeDraft(text);draftInput.current?.focus();},
+    send:text=>{changeDraft(text);requestAnimationFrame(()=>draftInput.current?.form?.requestSubmit());}});
   if(!auth?.active){
     return <main className="entry"><section className="entry-card"><span className="brand-mark">R</span><h1>RaRRcord</h1>
       {!auth?<p>{toast||"Checking your session…"}</p>:!person?
@@ -1658,6 +1664,7 @@ export default function Community({localAuth=false}:{localAuth?:boolean}={}){
         </div></div>
         {unseen>0&&<button type="button" className="jump-present" onClick={()=>{if(feed.current){stick.current=true;feed.current.scrollTop=feed.current.scrollHeight;}setAwayFrom(null);}}>{unseen===1?"1 new message":unseen+" new messages"}<ArrowDown size={15}/></button>}
         {chatChannel&&<div className="compose-area">
+          {slash.element}
           {activeMention&&!myTimeout&&<div className="chat-picker mention-picker" id="mention-people" role="listbox" aria-label="Mention suggestions">
             {mentionPeople.map(p=><button key={p.id} type="button" id={"mention-"+p.id} role="option" tabIndex={-1}
               aria-selected={p===activeMention} onPointerDown={e=>e.preventDefault()} onClick={()=>insertMention(p)}>
@@ -1687,9 +1694,10 @@ export default function Community({localAuth=false}:{localAuth?:boolean}={}){
             }}/>
             <IconButton label="Attach file" onClick={()=>upload.current?.click()}><Paperclip size={20}/></IconButton>
             <textarea ref={draftInput} rows={1} maxLength={8000} value={draft} disabled={!!myTimeout} placeholder={myTimeout?"You are timed out in this server for "+timeLeft(myTimeout-clock)+".":"Message "+chatChannel.name} aria-label={"Message "+chatChannel.name}
-              aria-autocomplete="list" aria-controls={activeMention?"mention-people":undefined} aria-activedescendant={activeMention?"mention-"+activeMention.id:undefined}
+              aria-autocomplete="list" aria-controls={slash.open?"slash-suggestions":activeMention?"mention-people":undefined} aria-activedescendant={slash.open?slash.activeId:activeMention?"mention-"+activeMention.id:undefined}
               onChange={event=>{changeDraft(event.target.value);trackMention(event.currentTarget);}} onSelect={event=>trackMention(event.currentTarget)} onBlur={()=>setMentionCursor(undefined)} onPaste={pasteGif} onKeyDown={e=>{
               if(e.nativeEvent.isComposing)return;
+              if(slash.onKeyDown(e))return;
               if(activeMention&&(e.key==="ArrowDown"||e.key==="ArrowUp")){
                 e.preventDefault();
                 setMentionIndex((mentionPeople.indexOf(activeMention)+(e.key==="ArrowDown"?1:-1)+mentionPeople.length)%mentionPeople.length);

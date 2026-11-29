@@ -4,7 +4,7 @@ import { allow, readLimits } from "./limits.ts";
 import { backgroundPresets } from "../lib/backgrounds.ts";
 import { everyoneMention, mentionsUser } from "../lib/chat-mentions.ts";
 import { videoContentType } from "../lib/video-attachments.ts";
-import { MUSIC_BOT, MUSIC_TEXT_CHANNEL, MUSIC_VOICE_ROOM, advance, apply, findSong, parseCommand, position, simpleName, type MusicState } from "./music.ts";
+import { MUSIC_BOT, MUSIC_TEXT_CHANNEL, MUSIC_VOICE_ROOM, advance, apply, findSong, helpText, isKnownCommand, parseCommand, position, searchKey, searchSongs, simpleName, videoId, type MusicState, type Song, type Suggestion } from "./music.ts";
 
 type Value = string | number | null;
 type User = { id:string; username:string; name:string; state:string; role:string; status:string; seen:number; avatar:string|null; epoch:number; prefs:string };
@@ -239,20 +239,44 @@ async function route(request:Request, env:Cloudflare.Env):Promise<Response> {
   };
   const musicView=(room:string,state:MusicState)=>({room,now,queue:state.queue.slice(0,11),total:state.queue.length,
     playing:!!state.queue.length&&state.paused===null,position:state.queue.length?position(state,now):0});
-  // Commands typed in the Music Bot channel. The bot answers in the same channel.
+  // YouTube searches, cached for a day: each uncached search spends about 1% of the API key's daily
+  // quota, and the /play suggestions search as people type.
+  const cachedSearch=async (query:string):Promise<Suggestion[]|string>=>{
+    const key=searchKey(query);
+    const hit=await one<{results:string}>("SELECT results FROM music_search WHERE query=? AND expires>?",key,now);
+    if(hit)return JSON.parse(hit.results);
+    const results=await searchSongs(key,env.YOUTUBE_API_KEY!);
+    if(typeof results!=="string")await many([
+      sql("DELETE FROM music_search WHERE expires<=?",now),
+      sql("INSERT OR REPLACE INTO music_search(query,results,expires) VALUES(?,?,?)",key,JSON.stringify(results),now+86400000),
+    ]);
+    return results;
+  };
+  const lookupSong=async (query:string,by:string):Promise<Song|string|null>=>{
+    if(videoId(query)||!env.YOUTUBE_API_KEY)return findSong(query,by,env.YOUTUBE_API_KEY);
+    const results=await cachedSearch(query);
+    if(typeof results==="string")return results;
+    const best=results[0];
+    return best?{id:best.id,title:best.title,duration:best.duration,by}:null;
+  };
+  // Slash commands for the music bot, like a Discord music bot: typed in any text channel, they play
+  // in the voice room the sender is in. In the Music Bot channel they fall back to Rarr Lounge.
   const musicCommand=async (channel:Channel,text:string)=>{
-    if(channel.kind==="dm"||simpleName(channel.name)!==MUSIC_TEXT_CHANNEL)return false;
+    if(channel.kind==="dm")return false;
+    const musicChannel=simpleName(channel.name)===MUSIC_TEXT_CHANNEL;
+    if(!musicChannel&&!isKnownCommand(text))return false;
     const command=parseCommand(text);
     if(!command)return false;
     let reply:string;
+    const joined=await one<{id:string;name:string;server:string|null}>("SELECT c.id,c.name,c.server FROM voice v JOIN channels c ON c.id=v.channel AND c.kind='voice' WHERE v.uid=? AND v.expires>? ORDER BY v.joined DESC LIMIT 1",id,now);
     // Rarr Lounge in the same server comes first; otherwise the one in any other server.
-    const rooms=(await all<{id:string;name:string;server:string|null}>("SELECT id,name,server FROM channels WHERE kind='voice'")).filter(r=>simpleName(r.name)===MUSIC_VOICE_ROOM);
-    const room=rooms.find(r=>r.server===channel.server)??rooms[0];
-    if(!room)reply="There's no voice room named Rarr Lounge for me to play in.";
+    const rooms=joined||!musicChannel?[]:(await all<{id:string;name:string;server:string|null}>("SELECT id,name,server FROM channels WHERE kind='voice'")).filter(r=>simpleName(r.name)===MUSIC_VOICE_ROOM);
+    const room=joined??rooms.find(r=>r.server===channel.server)??rooms[0];
+    if(!room)reply=command.kind==="help"?helpText:musicChannel?"Join a voice room first, then type the command again. (Or make a voice room named Rarr Lounge for this channel to play in.)":"Join a voice room first, then type the command again, and I'll play it there.";
     else{
       const busy=await throttle("music",20).then(()=>false,()=>true);
       const song=!busy&&command.kind==="play"&&command.query
-        ? await findSong(command.query,account.name,env.YOUTUBE_API_KEY)
+        ? await lookupSong(command.query,account.name)
         : null;
       if(busy)reply="Slow down a little — too many music commands this minute.";
       else if(command.kind==="play"&&!command.query)reply="Tell me what to play, like `/play never gonna give you up`.";
@@ -556,6 +580,20 @@ async function route(request:Request, env:Cloudflare.Env):Promise<Response> {
       streams:await all("SELECT v.uid,u.name,c.name room,v.cam,v.screen FROM voice v JOIN users u ON v.uid=u.id JOIN channels c ON v.channel=c.id WHERE expires>? AND u.state='approved'",now),
       roles:await all("SELECT * FROM roles ORDER BY server,name"), members:await all("SELECT * FROM members"),
     });
+  }
+  if (path==="musicsearch") {
+    // Suggestions for the /play box. A link resolves to its one video; names need YOUTUBE_API_KEY.
+    const query=(q.get("q")??"").trim().slice(0,200);
+    if(!query)return json({configured:!!env.YOUTUBE_API_KEY,results:[]});
+    if(videoId(query)){
+      const song=await findSong(query,"",env.YOUTUBE_API_KEY);
+      if(typeof song==="string")return json({configured:!!env.YOUTUBE_API_KEY,results:[],error:song});
+      return json({configured:!!env.YOUTUBE_API_KEY,results:song?[{id:song.id,title:song.title,channel:"",duration:song.duration,live:false}]:[]});
+    }
+    if(!env.YOUTUBE_API_KEY)return json({configured:false,results:[]});
+    if(searchKey(query).length<2)return json({configured:true,results:[]});
+    const results=await cachedSearch(query);
+    return json(typeof results==="string"?{configured:true,results:[],error:results}:{configured:true,results});
   }
   if (path==="music") {
     const room=await chan(cid(),"voice");

@@ -468,6 +468,17 @@ a.reply-preview:is(:hover,:focus-visible){color:var(--text);background:var(--act
 .mention-picker button{display:flex;align-items:center;gap:8px;width:100%;min-width:0;padding:5px 8px;background:transparent;text-align:left}
 .mention-picker button:is(:hover,[aria-selected=true]){background:var(--active)}
 .mention-picker .avatar{width:24px;height:24px;font-size:.65rem}
+/* Slash commands and YouTube results for the music bot, above the composer. */
+.slash-picker{right:auto;left:16px;width:min(460px,calc(100% - 16px));display:grid;gap:2px;max-height:min(420px,60vh);overflow-y:auto}
+.slash-heading{display:flex;align-items:center;gap:6px;padding:2px 8px 6px;color:var(--muted);font-size:.72rem;font-weight:600;text-transform:uppercase;letter-spacing:.02em}
+.slash-picker button{display:flex;align-items:center;gap:10px;width:100%;min-width:0;padding:6px 8px;background:transparent;text-align:left}
+.slash-picker button:is(:hover,[aria-selected=true]){background:var(--active)}
+.slash-picker img{flex:none;width:64px;height:36px;object-fit:cover;border-radius:4px;background:#000}
+.slash-text{display:grid;min-width:0}
+.slash-text b,.slash-text small{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.slash-text i{font-style:normal;font-weight:400;color:var(--muted)}
+.slash-text small,.slash-note{color:var(--muted);font-size:.78rem}
+.slash-note{padding:4px 8px}
 .mention-picker b,.mention-picker small{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .message.flash{animation:flash 1.6s ease-out}
 @keyframes flash{0%,30%{background:var(--accent-wash)}100%{background:transparent}}
