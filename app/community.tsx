@@ -1,5 +1,5 @@
 "use client";
-import { Fragment,memo,useCallback,useEffect,useLayoutEffect,useMemo,useRef,useState, type ClipboardEvent, type FormEvent, type HTMLAttributes, type ReactNode } from "react";
+import { Fragment,memo,useCallback,useEffect,useLayoutEffect,useMemo,useRef,useState, type CSSProperties, type ClipboardEvent, type FormEvent, type HTMLAttributes, type ReactNode } from "react";
 import { AudioLines, Expand, HeadphoneOff, LayoutGrid, Maximize2, MonitorOff, PhoneOff, VideoOff, Volume2, VolumeX, Eye, EyeOff, ChevronDown, ChevronRight, CircleHelp, Copy, CornerUpLeft, Ellipsis, Flag, Headphones, Hash, Link2, LockKeyhole, LogOut, Menu, MessageCircle, MessageSquare, Mic, MicOff, MonitorUp, Paperclip, ArrowDown, Download, FileText, Pencil, Pin, Plus, Reply, Search, Send, Settings, Signal as SignalBars, UserPlus, Shield, Smile, SmilePlus, Trash2, Users, Video, X } from "lucide-react";
 import { ConfirmHost, Modal, confirmAction } from "./dialog";
 import AppearanceSettings from "./appearance-settings";
@@ -7,6 +7,7 @@ import PasswordSettings from "./password-settings";
 import MusicPlayer from "./music-player";
 import { friendlyError } from "./friendly-error";
 import { useMedia } from "./use-media";
+import { useBestFit } from "./fit-grid";
 import QuickSwitcher from "./quick-switcher";
 import ModerateMember, { timeLeft } from "./moderate-member";
 import { isImage, typingText, uploadWithProgress } from "./upload";
@@ -1420,6 +1421,11 @@ export default function Community({localAuth=false}:{localAuth?:boolean}={}){
       requestAnimationFrame(()=>{if(feed.current)feed.current.scrollTop=feed.current.scrollHeight-old;});
     }catch(e){report((e as Error).message);}
   }
+  // Two or more shares split the stage evenly in the largest 16:9 grid that fits; people move to a strip below.
+  // Counted here because hooks must run before the sign-in early return.
+  const shareCount=(call?.feeds.filter(f=>f.kind==="screen").length??0)+(screenPreview&&(call?.screenPreview??call?.local.get("screen"))?1:0);
+  const splitShares=!speaker&&shareCount>1;
+  const [fitRef,fit]=useBestFit(splitShares?shareCount:0);
   if(!auth?.active){
     return <main className="entry"><section className="entry-card"><span className="brand-mark">R</span><h1>RaRRcord</h1>
       {!auth?<p>{toast||"Checking your session…"}</p>:!person?
@@ -1564,14 +1570,15 @@ export default function Community({localAuth=false}:{localAuth?:boolean}={}){
       <div className={"conversation-body"+(sidechatOpen?" with-sidechat":"")}>
       {mainStage&&<div className="stage">
         {call?<>{(screens.length>0||call.participants.length>2)&&<div className="stage-head"><button type="button" className="view-toggle" aria-pressed={speaker} onClick={()=>setSpeaker(!speaker)}>{speaker?<><LayoutGrid size={16}/>Grid view</>:<><Maximize2 size={16}/>Focus view</>}</button></div>}
-          <div className={"stage-grid"+(speaker?" speaker":"")} data-count={Math.min(screens.length+(ownScreen?1:0)+call.participants.length,5)}>
+          {(()=>{
+            const shares=<>
             {ownScreen&&<StageTile key="own-screen" name="Your screen" uid={call.peer+"-screen"} screen live stream={ownScreen} deaf output={prefs.output} volume={0}
               actions={<button type="button" onClick={()=>previewScreen(false)}><EyeOff size={15}/>Hide preview</button>}/>}
             {screens.map(f=>{const who=call.participants.find(p=>p.peer===f.peer);return <StageTile key={f.key} name={(who?.name??"Someone")+"’s screen"} uid={who?.uid??f.peer} screen
               stream={f.stream} deaf={call.deaf} output={prefs.output} volume={streamVolume(f.peer)}
               actions={<><VolumeControl label={"Stream volume for "+(who?.name??"this screen")} value={streamVolume(f.peer)} output={prefs.output} change={v=>changeVolume(streamVolumeKey(uidOf(f.peer)),v)}/>
-                <button type="button" onClick={()=>call.watch(f.peer,"screen",false)}><MonitorOff size={15}/>Stop watching</button></>}/>;})}
-            {stagePeople.map(participant=>{
+                <button type="button" onClick={()=>call.watch(f.peer,"screen",false)}><MonitorOff size={15}/>Stop watching</button></>}/>;})}</>;
+            const people=<>{stagePeople.map(participant=>{
               const you=participant.peer===call.peer;
               const cam=you?ownCam:feeds.find(f=>f.peer===participant.peer&&f.kind==="cam")?.stream;
               return <StageTile key={participant.peer} name={participant.name+(you?" (you)":"")} uid={participant.uid} avatar={avatars.get(participant.uid)??false}
@@ -1582,8 +1589,12 @@ export default function Community({localAuth=false}:{localAuth?:boolean}={}){
                   {participant.screen&&!call.watching(participant.peer,"screen")?<button type="button" onClick={()=>call.watch(participant.peer,"screen",true)}><MonitorUp size={15}/>Show screen</button>:null}
                   <VolumeControl label={"Volume for "+participant.name} value={voiceVolume(participant.peer)} output={prefs.output} change={v=>changeVolume(participant.uid,v)}/>
                 </>}/>;
-            })}
-          </div>
+            })}</>;
+            return splitShares?<div className="stage-grid screen-split">
+              <div className="screen-fit" ref={fitRef} style={{"--tile-w":fit.width+"px"} as CSSProperties}>{shares}</div>
+              <div className="people-strip">{people}</div>
+            </div>:<div className={"stage-grid"+(speaker?" speaker":"")} data-count={Math.min(shareCount+call.participants.length,5)}>{shares}{people}</div>;
+          })()}
           <div className="call-bar" role="toolbar" aria-label="Call controls">
             <button type="button" className={"call-button"+(call.microphoneActive?"":" off")} aria-label={call.microphonePending?"Starting microphone":call.microphoneActive?"Mute microphone":call.local.has("voice")?"Unmute microphone":"Turn on microphone"} title={call.microphoneActive?"Mute":"Unmute"} aria-pressed={!call.microphoneActive} disabled={call.microphonePending||(call.deaf&&!call.local.has("voice"))} onClick={()=>void call.toggle("voice")}>{call.microphoneActive?<Mic size={20}/>:<MicOff size={20}/>}</button>
             <button type="button" className={"call-button"+(call.deaf?" off":"")} aria-label={call.deaf?"Undeafen":"Deafen"} title={call.deaf?"Undeafen":"Deafen"} aria-pressed={call.deaf} onClick={()=>call.setDeaf(!call.deaf)}>{call.deaf?<HeadphoneOff size={20}/>:<Headphones size={20}/>}</button>
