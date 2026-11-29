@@ -16,6 +16,9 @@ test("pages get a nonce policy and the standard headers", async () => {
   assert.equal(page.headers.get("x-frame-options"), "DENY");
   assert.match(page.headers.get("strict-transport-security"), /max-age=31536000/);
   assert.match(page.headers.get("permissions-policy"), /camera=\(self\)/);
+  // YouTube's embedded player needs the site's origin in the Referer (error 153 otherwise).
+  assert.equal(page.headers.get("referrer-policy"), "strict-origin-when-cross-origin");
+  assert.match(policy, /img-src [^;]*https:\/\/i\.ytimg\.com/);
   assert.equal(await page.text(), "<p>hi</p>");
 });
 

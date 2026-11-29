@@ -145,8 +145,10 @@ export default function MusicPlayer({ room, deaf }: { room: string; deaf: boolea
             if (e.data === PAUSED && latest.current?.playing) window.setTimeout(sync, 1500);
           },
           onError: (e: PlayerEvent) => {
-            const text = e.data === 101 || e.data === 150 ? "This song can't be played outside YouTube. Type /skip in Music Bot."
-              : e.data === 100 ? "This video is unavailable. Type /skip in Music Bot." : "The YouTube player hit a problem.";
+            const text = e.data === 101 || e.data === 150 ? "This song can't be played outside YouTube. Type /skip to move on."
+              : e.data === 100 ? "This video is unavailable. Type /skip to move on."
+              : e.data === 153 ? "YouTube refused to play here (error 153: the page didn't send its address). Reload the page; if it keeps happening, the server's Referrer-Policy is blocking YouTube."
+              : "The YouTube player hit a problem (error " + e.data + ").";
             setProblem({ song: latest.current?.queue[0]?.id ?? "", text });
           },
         },
@@ -175,6 +177,6 @@ export default function MusicPlayer({ room, deaf }: { room: string; deaf: boolea
     <div className="music-video" ref={host} />
     {blockedSong === song.id && <button type="button" className="primary" onClick={() => { player.current?.playVideo(); setBlockedSong(""); }}>Click to hear the music</button>}
     {problem?.song === song.id && <small className="music-problem" role="alert">{problem.text}</small>}
-    <small className="music-next">{next ? "Up next: " + next.title + (music.total > 2 ? " (+" + (music.total - 2) + " more)" : "") : "Nothing queued next."} Use /play, /pause, /unpause and /skip in Music Bot.</small>
+    <small className="music-next">{next ? "Up next: " + next.title + (music.total > 2 ? " (+" + (music.total - 2) + " more)" : "") : "Nothing queued next."} Type /play, /pause, /unpause or /skip in any text channel.</small>
   </aside>;
 }

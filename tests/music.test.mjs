@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { readdirSync, readFileSync } from "node:fs";
 import { DatabaseSync } from "node:sqlite";
 import { api } from "../worker/ra.ts";
-import { advance, apply, findSong, isoDuration, parseCommand, videoId } from "../worker/music.ts";
+import { advance, apply, findSong, isKnownCommand, isoDuration, parseCommand, searchSongs, videoId } from "../worker/music.ts";
 
 test("commands parse with or without quotes", () => {
   assert.deepEqual(parseCommand('/play "never gonna give you up"'), { kind: "play", query: "never gonna give you up" });
@@ -13,6 +13,10 @@ test("commands parse with or without quotes", () => {
   assert.deepEqual(parseCommand("/resume"), { kind: "unpause" });
   assert.deepEqual(parseCommand("/skip"), { kind: "skip" });
   assert.deepEqual(parseCommand("/dance"), { kind: "help" });
+  assert.deepEqual(parseCommand("/p lofi"), { kind: "play", query: "lofi" });
+  assert.deepEqual(parseCommand("/next"), { kind: "skip" });
+  assert.equal(isKnownCommand("/play x"), true);
+  assert.equal(isKnownCommand("/shrug"), false);
   assert.equal(parseCommand("play something"), null);
 });
 
@@ -40,13 +44,35 @@ test("links, durations and the queue clock", () => {
   assert.equal(apply({ queue: [], started: 0, paused: null }, { kind: "skip" }, 1).reply, "Nothing is playing.");
 });
 
+const calls = [];
 const youtube = async url => {
   const u = new URL(url);
-  if (u.pathname.endsWith("/search")) return Response.json({ items: [{ id: { videoId: "dQw4w9WgXcQ" } }] });
-  if (u.pathname.endsWith("/videos")) return Response.json({ items: [{ snippet: { title: "Rick Astley - Never Gonna Give You Up", liveBroadcastContent: "none" }, contentDetails: { duration: "PT3M33S" }, status: { embeddable: true } }] });
+  calls.push(u.pathname);
+  if (u.pathname.endsWith("/search")) return Response.json({ items: [
+    { id: { videoId: "dQw4w9WgXcQ" }, snippet: { title: "Rick Astley - Never Gonna Give You Up", channelTitle: "Rick Astley", liveBroadcastContent: "none" } },
+    { id: { videoId: "xxxxxxxxxxx" }, snippet: { title: "Blocked &amp; gone", channelTitle: "Someone", liveBroadcastContent: "none" } },
+    { id: { videoId: "yyyyyyyyyyy" }, snippet: { title: "Lofi radio", channelTitle: "Lofi Girl", liveBroadcastContent: "live" } },
+  ] });
+  if (u.pathname.endsWith("/videos")) {
+    const ids = u.searchParams.get("id").split(",");
+    if (ids.length > 1) return Response.json({ items: [
+      { id: "dQw4w9WgXcQ", contentDetails: { duration: "PT3M33S" }, status: { embeddable: true } },
+      { id: "xxxxxxxxxxx", contentDetails: { duration: "PT1M" }, status: { embeddable: false } },
+      { id: "yyyyyyyyyyy", contentDetails: { duration: "P0D" }, status: { embeddable: true } },
+    ] });
+    return Response.json({ items: [{ snippet: { title: "Rick Astley - Never Gonna Give You Up", liveBroadcastContent: "none" }, contentDetails: { duration: "PT3M33S" }, status: { embeddable: true } }] });
+  }
   if (u.pathname === "/oembed") return Response.json({ title: "Linked **song**" });
   return new Response(null, { status: 404 });
 };
+
+test("search lists embeddable videos with their lengths", async () => {
+  assert.deepEqual(await searchSongs("never gonna", "KEY", youtube), [
+    { id: "dQw4w9WgXcQ", title: "Rick Astley - Never Gonna Give You Up", channel: "Rick Astley", duration: 213000, live: false },
+    { id: "yyyyyyyyyyy", title: "Lofi radio", channel: "Lofi Girl", duration: 0, live: true },
+  ]);
+  assert.match(await searchSongs("x", "KEY", async () => new Response(null, { status: 403 })), /daily search limit/);
+});
 
 test("song lookup by name needs a key; links work without one", async () => {
   const found = await findSong("never gonna", "Sam", "KEY", youtube);
@@ -90,7 +116,7 @@ function fixture() {
       return body;
     };
   };
-  return { sqlite, visitor };
+  return { sqlite, visitor, env };
 }
 
 test("the Music Bot channel drives the Rarr Lounge queue through the API", async () => {
@@ -140,12 +166,43 @@ test("the Music Bot channel drives the Rarr Lounge queue through the API", async
     // Ordinary chat in the channel and commands elsewhere are left alone.
     await owner("message", { channel: bot, text: "nice song" });
     assert.equal((await last()).uid, "owner");
-    await owner("message", { channel: "general", text: "/play something" });
+    await owner("message", { channel: "general", text: "/shrug" });
     assert.equal((await owner("history?channel=general")).messages.at(-1).uid, "owner");
+    // Outside Music Bot, /play needs you to be in a voice room…
+    await owner("message", { channel: "general", text: "/play something" });
+    assert.match((await owner("history?channel=general")).messages.at(-1).body, /Join a voice room first/);
     // The bot isn't listed as a member.
     assert.ok(!(await owner("admin")).users.some(u => u.id === "bot:music"));
     assert.ok(!(await owner("workspace")).people.some(p => p.id === "bot:music"));
     assert.equal(sqlite.prepare("SELECT count(*) n FROM music").get().n, 1);
+  } finally {
+    globalThis.fetch = realFetch;
+  }
+});
+
+test("/play in any channel plays in your voice room, and suggestions are cached", async () => {
+  const realFetch = globalThis.fetch;
+  globalThis.fetch = youtube;
+  try {
+    const { sqlite, visitor, env } = fixture();
+    const owner = visitor("owner");
+    await owner("enroll", { username: "owner", name: "Owner" });
+    await owner("voice", { action: "join", channel: "gaming", peer: crypto.randomUUID() });
+    await owner("message", { channel: "general", text: "/play never gonna" });
+    assert.match((await owner("history?channel=general")).messages.at(-1).body, /Now playing \*\*Rick Astley/);
+    assert.equal((await owner("music?channel=gaming")).music.queue[0].id, "dQw4w9WgXcQ");
+
+    // Typing the same words again (any case or spacing) reuses the cached search.
+    calls.length = 0;
+    const { results, configured } = await owner("musicsearch?q=" + encodeURIComponent("Never   GONNA"));
+    assert.equal(configured, true);
+    assert.deepEqual(results.map(r => r.id), ["dQw4w9WgXcQ", "yyyyyyyyyyy"]);
+    assert.deepEqual(calls, []);
+    assert.equal(sqlite.prepare("SELECT count(*) n FROM music_search").get().n, 1);
+    // A link resolves to its one video; without a key, names say search isn't set up.
+    assert.equal((await owner("musicsearch?q=" + encodeURIComponent("https://youtu.be/dQw4w9WgXcQ"))).results[0].id, "dQw4w9WgXcQ");
+    delete env.YOUTUBE_API_KEY;
+    assert.deepEqual(await owner("musicsearch?q=lofi"), { configured: false, results: [] });
   } finally {
     globalThis.fetch = realFetch;
   }

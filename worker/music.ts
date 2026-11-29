@@ -20,15 +20,22 @@ export type Command =
   | { kind: "play"; query: string }
   | { kind: "pause" | "unpause" | "skip" | "queue" | "help" };
 
+// Commands the bot answers outside the Music Bot channel. Anything else starting with "/" is left
+// alone there, so chat like "/shrug" doesn't get a help message.
+const KNOWN = new Set(["play", "p", "pause", "unpause", "resume", "skip", "next", "queue", "q", "np", "music"]);
+export const isKnownCommand = (text: string) => KNOWN.has(text.trim().match(/^\/(\w+)/)?.[1]?.toLowerCase() ?? "");
+
 export function parseCommand(text: string): Command | null {
   const match = text.trim().match(/^\/(\w+)(?:\s+([\s\S]*))?$/);
   if (!match) return null;
   const name = match[1].toLowerCase();
   // Quotes around the song are optional: /play "never gonna give you up".
   const rest = (match[2] ?? "").trim().replace(/^["“”']([\s\S]*)["“”']$/, "$1").trim();
-  if (name === "play") return { kind: "play", query: rest };
+  if (name === "play" || name === "p") return { kind: "play", query: rest };
   if (name === "pause" || name === "unpause" || name === "skip" || name === "queue" || name === "help") return { kind: name };
   if (name === "resume") return { kind: "unpause" };
+  if (name === "next") return { kind: "skip" };
+  if (name === "q" || name === "np") return { kind: "queue" };
   return { kind: "help" };
 }
 
@@ -52,7 +59,7 @@ export const formatTime = (ms: number) => {
 };
 
 export const helpText = [
-  "Music Bot commands (music plays for everyone in Rarr Lounge):",
+  "Music Bot commands. Type them in any text channel while you're in a voice room, and the music plays for everyone in that room (in Music Bot, it plays in Rarr Lounge if you're not in one):",
   "`/play song name or YouTube link` – play a song, or add it to the queue",
   "`/pause` – pause the music",
   "`/unpause` – carry on playing",
@@ -119,6 +126,44 @@ export function isoDuration(value: string): number {
 }
 
 const decodeEntities = (text: string) => text.replace(/&(amp|lt|gt|quot|#39);/g, (_, e) => ({ amp: "&", lt: "<", gt: ">", quot: "\"", "#39": "'" })[e as string]!);
+
+// One result in the /play suggestions list.
+export type Suggestion = { id: string; title: string; channel: string; duration: number; live: boolean };
+
+// Cache keys for searches, so "Never  Gonna" and "never gonna" share one lookup.
+export const searchKey = (query: string) => query.toLowerCase().replace(/\s+/g, " ").trim().slice(0, 100);
+
+// Searches YouTube for videos that can be played in an embedded player, best match first. Costs
+// 101 units of the YouTube Data API's 10,000 a day, so callers cache the results (worker/ra.ts).
+export async function searchSongs(query: string, key: string, fetcher: typeof fetch = fetch, limit = 6): Promise<Suggestion[] | string> {
+  const signal = AbortSignal.timeout(6000);
+  try {
+    const search = new URL("https://www.googleapis.com/youtube/v3/search");
+    for (const [k, v] of Object.entries({ part: "snippet", type: "video", maxResults: String(limit + 2), videoEmbeddable: "true", videoSyndicated: "true", safeSearch: "none", q: query.slice(0, 200), key })) search.searchParams.set(k, v);
+    const found = await fetcher(search, { signal });
+    if (!found.ok) return found.status === 403 ? "YouTube search is unavailable right now (the daily search limit may be used up). Paste a YouTube link instead." : "YouTube search failed. Try again in a moment.";
+    const items = ((await found.json()) as { items?: { id?: { videoId?: string }; snippet?: { title?: string; channelTitle?: string; liveBroadcastContent?: string } }[] }).items ?? [];
+    const ids = items.map(i => i.id?.videoId).filter((id): id is string => !!id && /^[A-Za-z0-9_-]{11}$/.test(id));
+    if (!ids.length) return [];
+    // A second, 1-unit call for each video's length and whether its owner allows embedding.
+    const details = new URL("https://www.googleapis.com/youtube/v3/videos");
+    for (const [k, v] of Object.entries({ part: "contentDetails,status", id: ids.join(","), key })) details.searchParams.set(k, v);
+    const response = await fetcher(details, { signal });
+    const info = new Map<string, { duration?: string; embeddable?: boolean }>();
+    if (response.ok) for (const v of ((await response.json()) as { items?: { id?: string; contentDetails?: { duration?: string }; status?: { embeddable?: boolean } }[] }).items ?? [])
+      if (v.id) info.set(v.id, { duration: v.contentDetails?.duration, embeddable: v.status?.embeddable });
+    const results: Suggestion[] = [];
+    for (const item of items) {
+      const id = item.id?.videoId;
+      if (!id || !ids.includes(id) || info.get(id)?.embeddable === false) continue;
+      const live = item.snippet?.liveBroadcastContent === "live";
+      results.push({ id, title: clean(item.snippet?.title ?? ""), channel: item.snippet?.channelTitle ? clean(item.snippet.channelTitle).slice(0, 80) : "", duration: live ? 0 : isoDuration(info.get(id)?.duration ?? ""), live });
+    }
+    return results.slice(0, limit);
+  } catch {
+    return "Couldn't reach YouTube. Try again in a moment.";
+  }
+}
 
 // Finds a song by name (needs YOUTUBE_API_KEY) or by link. Returns null when there's no playable match,
 // or a string explaining what went wrong.

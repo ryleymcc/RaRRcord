@@ -11,7 +11,8 @@ export function pagePolicy(nonce: string, host: string) {
     // React style attributes are inline styles; fonts come from Google Fonts until they are self-hosted.
     "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com",
     "font-src 'self' data: https://fonts.gstatic.com",
-    "img-src 'self' data: blob:",
+    // i.ytimg.com serves the thumbnails in the music bot's /play suggestions.
+    "img-src 'self' data: blob: https://i.ytimg.com",
     "media-src 'self' blob:",
     `connect-src 'self' wss://${host}`,
     "worker-src 'self' blob:",
@@ -29,7 +30,9 @@ const always: Record<string, string> = {
   "strict-transport-security": "max-age=31536000; includeSubDomains",
   "x-content-type-options": "nosniff",
   "x-frame-options": "DENY",
-  "referrer-policy": "same-origin",
+  // YouTube's embedded player refuses to play (error 153) without the embedding site's origin in the
+  // Referer, which "same-origin" withheld. This sends only the origin, never the path, to other sites.
+  "referrer-policy": "strict-origin-when-cross-origin",
   "cross-origin-opener-policy": "same-origin",
   "permissions-policy": "camera=(self), microphone=(self), display-capture=(self), geolocation=(), payment=(), usb=(), serial=(), bluetooth=()",
 };

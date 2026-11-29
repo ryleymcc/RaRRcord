@@ -54,6 +54,8 @@ export const blocks = table("blocks", { uid:text().notNull(), blocked:text().not
 // The music bot's shared queue for one voice room; see worker/music.ts.
 export const music = table("music", { channel:text().primaryKey(), queue:text().notNull().default("[]"),
   started:integer().notNull().default(0), paused:integer(), version:integer().notNull().default(0) });
+// Day-long cache of YouTube searches behind the /play suggestions.
+export const musicSearch = table("music_search", { query:text().primaryKey(), results:text().notNull(), expires:integer().notNull() });
 
 export const stagedAttachments = table("staged_attachments", {
   key:text().primaryKey().notNull(), uid:text().notNull(), channel:text().notNull(),
