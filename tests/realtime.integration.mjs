@@ -751,13 +751,17 @@ test(
     );
     const bob = new SocketClient(fixture.base, fixture.cookieJar.get("bob"));
     try {
+      const connectedAt = Date.now();
+      fixture.dbRun((db) =>
+        db.prepare("UPDATE users SET seen=0 WHERE id='local:alice'").run(),
+      );
       await Promise.all([alice.connect(), bob.connect()]);
       const death = once(alice.ws, "close");
       assert.equal((await death)[0], 1006);
       const metrics = await bob.ask("connection.ping", {}, "connection.pong");
       assert.equal(metrics.payload.metrics.connections, 1);
       assert.equal(metrics.payload.metrics.heartbeatFailures, 1);
-      await bob.next(
+      const presence = await bob.next(
         "presence.updated",
         (event) =>
           event.payload.people.some(
@@ -766,6 +770,10 @@ test(
           ),
         1,
       );
+      const { lastOnline } = presence.payload.people.find(
+        (person) => person.id === "local:alice",
+      );
+      assert.ok(lastOnline >= connectedAt && lastOnline <= Date.now());
     } finally {
       alice.close();
       bob.close();

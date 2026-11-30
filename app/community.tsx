@@ -1,6 +1,7 @@
 "use client";
 import { Fragment,memo,useCallback,useEffect,useLayoutEffect,useMemo,useRef,useState, type CSSProperties, type ClipboardEvent, type FormEvent, type HTMLAttributes, type ReactNode } from "react";
 import { AudioLines, Expand, HeadphoneOff, LayoutGrid, Maximize2, MonitorOff, PhoneOff, VideoOff, Volume2, VolumeX, Eye, EyeOff, ChevronDown, ChevronRight, CircleHelp, Copy, CornerUpLeft, Ellipsis, Flag, Headphones, Hash, Link2, LockKeyhole, LogOut, Menu, MessageCircle, MessageSquare, Mic, MicOff, MonitorUp, Paperclip, ArrowDown, Download, FileText, Pencil, Pin, Plus, Reply, Search, Send, Settings, Signal as SignalBars, UserPlus, Shield, Smile, SmilePlus, Trash2, Users, Video, X } from "lucide-react";
+import { formatDistanceStrict } from "date-fns";
 import { ConfirmHost, Modal, confirmAction } from "./dialog";
 import AppearanceSettings from "./appearance-settings";
 import PasswordSettings from "./password-settings";
@@ -43,6 +44,11 @@ const clock=(v:number)=>new Date(v).toLocaleTimeString(undefined,{hour:"numeric"
 const initials=(s:string)=>s.trim().split(/\s+/).slice(0,2).map(x=>x[0]).join("").toUpperCase();
 const statuses=[["online","Online"],["idle","Idle"],["dnd","Do not disturb"],["offline","Invisible"]] as const;
 const statusLabel=(s:string)=>statuses.find(x=>x[0]===s)?.[1]??s;
+function lastOnlineLabel(lastOnline:number|undefined,now:number){
+  if(!lastOnline || !Number.isFinite(lastOnline))return null;
+  if(now-lastOnline<60_000)return "Last online just now";
+  return "Last online "+formatDistanceStrict(lastOnline,now,{addSuffix:true,roundingMethod:"floor"});
+}
 const avatarUrl=(id:string)=>"/api/ra/avatar?key="+encodeURIComponent(id);
 function Avatar({name,uid,has,status}:{name:string;uid:string;has?:boolean;status?:string}){
   const color=[...uid].reduce((sum,c)=>sum+c.charCodeAt(0),0)%6;
@@ -492,12 +498,12 @@ function UserSettings({person,prefs,limit,save,report,signOut,localAuth}:{localA
 export default function Community({localAuth=false}:{localAuth?:boolean}={}){
   const [auth,setAuth]=useState<Auth|null>(null);
   const [workspace,setSpace]=useState<Workspace|null>(null);
-  const [presence,setPresence]=useState<Map<string,string>>();
+  const [presence,setPresence]=useState<Map<string,Pick<Person,"status"|"lastOnline">>>();
   const [pings,setPings]=useState<ReadonlyMap<string,number>>(()=>new Map());
   const [activity,setActivity]=useState<Map<string,number>>();
   const space=useMemo(()=>workspace&&({
     ...workspace,
-    people:presence?workspace.people.map(person=>({...person,status:presence.get(person.id)??"offline"})):workspace.people,
+    people:presence?workspace.people.map(person=>({...person,...(presence.get(person.id)??{status:"offline"})})):workspace.people,
     channels:activity?workspace.channels.map(item=>({...item,unread:activity.get(item.id)??0})):workspace.channels,
   }),[workspace,presence,activity]);
   const [socket]=useState(()=>new RealtimeClient());
@@ -509,7 +515,7 @@ export default function Community({localAuth=false}:{localAuth?:boolean}={}){
   const [inbox,setInbox]=useState(false);
   const [inboxSnapshot,setDirectMessages]=useState<DirectMessage[]|null>(null);
   const directMessages=useMemo(()=>!presence?inboxSnapshot:inboxSnapshot?.map(dm=>({
-    ...dm,participants:dm.participants.map(person=>({...person,status:presence.get(person.id)??"offline"})),
+    ...dm,participants:dm.participants.map(person=>({...person,status:presence.get(person.id)?.status??"offline"})),
   }))??null,[inboxSnapshot,presence]);
   const directMessagesRef=useRef<DirectMessage[]>([]);
   const dmsAt=useRef<number|null>(null);
@@ -776,7 +782,7 @@ export default function Community({localAuth=false}:{localAuth?:boolean}={}){
           break;
         case "notifications.updated": applyNotices(event.payload.notices);break;
         case "activity.updated": setActivity(new Map(event.payload.channels.map(item=>[item.id,item.unread])));break;
-        case "presence.updated": setPresence(new Map(event.payload.people.map(item=>[item.id,item.status])));break;
+        case "presence.updated": setPresence(new Map(event.payload.people.map(item=>[item.id,item])));break;
         case "latency.updated": setPings(new Map(event.payload.people.map(item=>[item.id,item.ms])));break;
         case "inbox.updated":
           directMessagesRef.current=event.payload.directMessages;
@@ -1193,7 +1199,7 @@ export default function Community({localAuth=false}:{localAuth?:boolean}={}){
   const [dropRoom,setDropRoom]=useState("");
   // Only people you may move can be dragged, and only onto voice rooms of the same server.
   const [moderating,setModerating]=useState("");
-  // Timeouts count down against this clock, which ticks every 15 seconds.
+  // Refresh timeouts and last-online labels every 15 seconds.
   const [clock,setClock]=useState(()=>Date.now());
   useEffect(()=>{const timer=setInterval(()=>setClock(Date.now()),15000);return ()=>clearInterval(timer);},[]);
   // Right-clicking someone in a voice room, or "Moderate" in the member list, opens their member actions.
@@ -1794,7 +1800,7 @@ export default function Community({localAuth=false}:{localAuth?:boolean}={}){
     </main>
     {members&&<aside className="members-pane"><div className="members-title"><h2>Members</h2><span>{space?.people.length??""}</span></div>
       {!space&&<div className="skeleton-list members-skel" aria-label="Loading members">{[55,70,45,60].map((w,i)=><div key={i}><span className="skeleton avatar-skel"/><span className="skeleton" style={{width:w+"%"}}/></div>)}</div>}
-      {["online","offline"].map(group=>{const people=space?.people.filter(p=>group==="offline"?p.status==="offline":p.status!=="offline")??[];return <section key={group} className={"member-group "+group}><h3>{group==="online"?"Online":"Offline"} — {people.length}</h3>{people.map(p=><details className="member" key={p.id}><summary><Avatar name={p.name} uid={p.id} has={p.avatar} status={p.status}/><span><b>{p.name}</b><small>@{p.username}{p.role==="admin"?" · Admin":""}{timeoutOf(p.id)?" · Timed out":""}</small></span>{p.status!=="offline"&&<Ping ms={pingOf(p.id)}/>}</summary>
+      {["online","offline"].map(group=>{const people=space?.people.filter(p=>group==="offline"?p.status==="offline":p.status!=="offline")??[];return <section key={group} className={"member-group "+group}><h3>{group==="online"?"Online":"Offline"} — {people.length}</h3>{people.map(p=><details className="member" key={p.id}><summary><Avatar name={p.name} uid={p.id} has={p.avatar} status={p.status}/><span><b>{p.name}</b><small>@{p.username}{p.role==="admin"?" · Admin":""}{timeoutOf(p.id)?" · Timed out":""}</small>{p.status==="offline"&&p.lastOnline?<small>{lastOnlineLabel(p.lastOnline,clock)}</small>:null}</span>{p.status!=="offline"&&<Ping ms={pingOf(p.id)}/>}</summary>
         {p.id!==person?.id&&<div className="member-menu"><button disabled={openingDm} onClick={()=>void openDirectMessage([p.id])}>Message</button><button onClick={async()=>{try{await request("block",{users:[p.id]});report("Member blocked.");}catch(e){report((e as Error).message);}}}>Block</button><button onClick={()=>void request("block",{users:[p.id],remove:true}).then(()=>report("Member unblocked.")).catch(e=>report(e.message))}>Unblock</button>{space?.moderates?.includes(server)&&p.role!=="admin"&&<button onClick={()=>manage(p.id)}>Moderate</button>}</div>}
       </details>)}</section>;})}
     </aside>}

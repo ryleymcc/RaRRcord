@@ -391,7 +391,7 @@ async function route(request:Request, env:Cloudflare.Env):Promise<Response> {
       // "picture" is only a short version tag for cache busting; the storage key itself stays on the server.
       servers:await all("SELECT s.id,s.name,s.icon,substr(s.picture,1,8) AS picture,substr(s.background,1,8) AS background,s.background_fill,s.background_dim FROM servers s WHERE ?='admin' OR EXISTS (SELECT 1 FROM members WHERE server=s.id AND uid=?) ORDER BY name",account.role,id),
       channels:await all("SELECT c.*, (SELECT COUNT(*) FROM messages m WHERE m.channel=c.id AND m.deleted=0 AND m.uid<>? AND m.id>COALESCE((SELECT mid FROM reads WHERE uid=? AND channel=c.id),0)) unread FROM channels c WHERE "+channelAccess("c")+" ORDER BY position,c.name",id,id,...access),
-      people:await all("SELECT u.id,u.name,u.username,u.role,u.avatar IS NOT NULL AS avatar,CASE WHEN u.seen<? THEN 'offline' ELSE u.status END status FROM users u WHERE u.state='approved' AND (u.id=? OR ?='admin' OR EXISTS (SELECT 1 FROM members a JOIN members b ON a.server=b.server WHERE a.uid=? AND b.uid=u.id)) ORDER BY u.name COLLATE NOCASE,u.id",now-25000,id,account.role,id),
+      people:await all("SELECT u.id,u.name,u.username,u.role,u.avatar IS NOT NULL AS avatar,u.seen AS lastOnline,CASE WHEN u.seen<? THEN 'offline' ELSE u.status END status FROM users u WHERE u.state='approved' AND (u.id=? OR ?='admin' OR EXISTS (SELECT 1 FROM members a JOIN members b ON a.server=b.server WHERE a.uid=? AND b.uid=u.id)) ORDER BY u.name COLLATE NOCASE,u.id",now-25000,id,account.role,id),
       settings:await all("SELECT key,value FROM settings WHERE key IN ('bitrate','stun')"),
       // The app logo's version tag; the storage key itself stays on the server.
       logo:(await one<{version:string}>("SELECT substr(value,1,8) AS version FROM settings WHERE key='app_logo'"))?.version??null,
@@ -428,7 +428,9 @@ async function route(request:Request, env:Cloudflare.Env):Promise<Response> {
   }
   if ((path==="poll" || path==="realtime") && !write) {
     const realtime=path==="realtime";
-    const seen=!realtime && account.seen<now-9000 ? run("UPDATE users SET seen=? WHERE id=?",now,id) : null;
+    const seen=account.status!=="offline" && account.seen<now-9000
+      ? run("UPDATE users SET seen=? WHERE id=? AND status<>'offline' AND seen<?",now,id,now-9000)
+      : null;
     const result:Record<string,unknown>={};
     // The chat and voice halves are independent, so they run side by side, each in as few round trips as possible.
     const chat=async ()=>{
@@ -519,7 +521,7 @@ async function route(request:Request, env:Cloudflare.Env):Promise<Response> {
     };
     const people=async ()=>{
       if(!q.has("people"))return;
-      result.people=await all("SELECT DISTINCT u.id,u.status FROM users u WHERE u.state='approved' AND (u.id=? OR ?='admin' OR EXISTS (SELECT 1 FROM members a JOIN members b ON a.server=b.server WHERE a.uid=? AND b.uid=u.id) OR EXISTS (SELECT 1 FROM channel_members a JOIN channels c ON c.id=a.channel AND c.kind='dm' JOIN channel_members b ON b.channel=c.id WHERE a.uid=? AND b.uid=u.id)) ORDER BY u.id",id,account.role,id,id);
+      result.people=await all("SELECT DISTINCT u.id,u.status,u.seen AS lastOnline FROM users u WHERE u.state='approved' AND (u.id=? OR ?='admin' OR EXISTS (SELECT 1 FROM members a JOIN members b ON a.server=b.server WHERE a.uid=? AND b.uid=u.id) OR EXISTS (SELECT 1 FROM channel_members a JOIN channels c ON c.id=a.channel AND c.kind='dm' JOIN channel_members b ON b.channel=c.id WHERE a.uid=? AND b.uid=u.id)) ORDER BY u.id",id,account.role,id,id);
     };
     const activity=async ()=>{
       if(!q.has("activity"))return;
@@ -838,7 +840,7 @@ async function route(request:Request, env:Cloudflare.Env):Promise<Response> {
     if (!["online","idle","dnd","offline"].includes(status)) deny(400,"Invalid status.");
     const prefs=JSON.stringify(body.prefs??{});
     if (prefs.length>5000) deny(400,"Too many preferences.");
-    await run("UPDATE users SET name=?,status=?,prefs=? WHERE id=?",name,status,prefs,id);
+    await run("UPDATE users SET name=?,seen=CASE WHEN status<>? THEN MAX(seen,?) ELSE seen END,status=?,prefs=? WHERE id=?",name,status,now,status,prefs,id);
     return json({});
   }
   if (path==="dm" || path==="block") {
