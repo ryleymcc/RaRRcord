@@ -265,6 +265,13 @@ input[type=file]{max-width:100%}
 .message-link-chip:is(:hover,:focus-visible){background:#5865f24d;color:#f2f3ff}
 .message-link-chip span{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .message-link-chip svg{flex:none}
+.web-link{color:#aeb7ff;text-decoration:underline;overflow-wrap:anywhere}
+.web-link-previews{display:grid;gap:6px;margin-top:6px;white-space:normal}
+.web-link-preview{display:flex;align-items:center;gap:9px;width:fit-content;max-width:min(100%,26rem);padding:7px 10px;border:1px solid #808cff55;border-radius:var(--r-sm);background:#5865f21a;color:inherit;text-decoration:none}
+.web-link-preview:is(:hover,:focus-visible){background:#5865f233}
+.web-link-preview svg{flex:none;color:#aeb7ff}
+.web-link-preview span{min-width:0}
+.web-link-preview :is(strong,small){display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .message.is-reply{border-radius:var(--r-sm);background:color-mix(in srgb,var(--accent-strong) 4%,transparent)}
 .message.is-reply:is(:hover,:focus-within,.menu-open){background:color-mix(in srgb,var(--accent-strong) 10%,transparent)}
 .message.for-you{background:#f0b23214;box-shadow:inset 3px 0 var(--yellow)}

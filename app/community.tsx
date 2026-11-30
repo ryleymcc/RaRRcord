@@ -21,7 +21,7 @@ import { microphoneConstraints, preloadVoice, processVoice, suppressionMode, sup
 import { VoiceSession, codecs, iceServers, type Call, type Feed, type Metrics, type Participant, type Signal } from "./rtc";
 import { request, RequestError, defaults, qualities, appLogoUrl, serverPictureUrl, serverBackground, type Channel, type DirectMessage, type Message, type Person, type Preferences, type ReplyPreview, type Server } from "./ra-client";
 import { everyoneMention, inlineMarkdown, mentionAppliesTo, mentionAtCursor, mentionsUser, splitMentions } from "../lib/chat-mentions";
-import { messageLink, messageLinkPath, parseMessageLink, parseMessageQuery, splitMessageLinks, type MessageLinkTarget } from "../lib/message-links";
+import { messageLink, messageLinkPath, parseMessageLink, parseMessageQuery, splitMessageLinks, webLinkPattern, type MessageLinkTarget } from "../lib/message-links";
 import Admin from "./ra-admin";
 import { DiagnosticCharts, WebRtcInternals } from "./diagnostic-charts";
 import { diagnosticSample, type DiagnosticSample } from "./diagnostic-data";
@@ -193,14 +193,21 @@ const MessageRow=memo(function MessageRow({m,channel,links,previous,replyTo=m.re
 function IconButton({label,children,onClick,active=false,disabled=false,danger=false}:{label:string;children:ReactNode;onClick:()=>void;active?:boolean;disabled?:boolean;danger?:boolean}){
   return <button type="button" className={"icon-button"+(active?" active":"")+(danger?" danger":"")} title={label} aria-label={label} aria-pressed={active} onClick={onClick} disabled={disabled}>{children}</button>;
 }
-function inline(text:string,links:LinkContext,username?:string) {
+const inlineContent=new RegExp("("+webLinkPattern.source+"|"+inlineMarkdown.source.slice(1,-1)+")","giu");
+function inline(text:string,links:LinkContext,previews:Map<string,URL>,username?:string) {
   const renderMentions=(prose:string)=>splitMentions(prose).map((part,i)=>i%2?
     <span key={i} className={"mention"+(username&&mentionAppliesTo(part,username)?" mention-self":"")}>{part}</span>:part);
-  const renderProse=(prose:string)=>prose.includes("://")?splitMessageLinks(prose,links.origin).map((part,i)=>part.target?
-    <MessageLinkChip key={i} target={part.target} channel={links.channels.get(part.target.channel)}/>:
-    <Fragment key={i}>{renderMentions(part.text)}</Fragment>):renderMentions(prose);
-  return text.split(inlineMarkdown).map((part,i)=>{
-    if(i%2===0)return <Fragment key={i}>{renderProse(part)}</Fragment>;
+  const renderProse=(prose:string)=>prose.includes("://")?splitMessageLinks(prose,links.origin).map((part,i)=>{
+    if(part.target)return <MessageLinkChip key={i} target={part.target} channel={links.channels.get(part.target.channel)}/>;
+    if(part.url){
+      const {href}=part.url;
+      if(previews.size<3)previews.set(href,part.url);
+      return <a key={i} className="web-link" href={href} target="_blank" rel="noopener noreferrer">{part.text}</a>;
+    }
+    return <Fragment key={i}>{renderMentions(part.text)}</Fragment>;
+  }):renderMentions(prose);
+  return text.split(inlineContent).map((part,i)=>{
+    if(i%2===0||/^https?:\/\//i.test(part))return <Fragment key={i}>{renderProse(part)}</Fragment>;
     if(part.startsWith("**"))return <strong key={i}>{renderProse(part.slice(2,-2))}</strong>;
     if(part.startsWith("_"))return <em key={i}>{renderProse(part.slice(1,-1))}</em>;
     return <code key={i}>{part.slice(1,-1)}</code>;
@@ -208,18 +215,26 @@ function inline(text:string,links:LinkContext,username?:string) {
 }
 function markdown(text:string,links:LinkContext,username?:string){
   const parts=text.split(/\x60\x60\x60/);
-  return parts.map((part,i)=>{
+  const previews=new Map<string,URL>();
+  const content=parts.map((part,i)=>{
     // Newlines touching a code fence belong to the fence, not to the text around it.
     if(i%2===0){
       let prose=part;
       if(i>0)prose=prose.replace(/^\r?\n/,"");
       if(i<parts.length-1)prose=prose.replace(/\r?\n$/,"");
-      return prose&&<span key={i}>{inline(prose,links,username)}</span>;
+      return prose&&<span key={i}>{inline(prose,links,previews,username)}</span>;
     }
     const start=part.indexOf("\n");
     const body=(start<0?part:part.slice(start+1)).replace(/\r?\n$/,"");
     return <pre key={i}><code>{body.split(/(".*?"|'.*?'|\/\/[^\n]*|\b(?:const|let|function|return|if|else|class|import|export|async|await|true|false|null|def|print)\b|\b\d+\b)/g).map((s,j)=>j%2?<span className="syntax" key={j}>{s}</span>:s)}</code></pre>;
   });
+  return <>{content}{previews.size>0&&<div className="web-link-previews">
+    {Array.from(previews.values(),url=><a key={url.href} className="web-link-preview" href={url.href}
+      target="_blank" rel="noopener noreferrer">
+      <Link2 size={16} aria-hidden="true"/>
+      <span><strong>{url.host}</strong>{url.pathname!=="/"&&<small>{url.pathname}</small>}</span>
+    </a>)}
+  </div>}</>;
 }
 function Media({feed,deaf,output,volume,video}:{feed:Feed;deaf:boolean;output:string;volume:number;video:boolean}){
   const element=useRef<HTMLMediaElement|null>(null);
