@@ -1,5 +1,5 @@
 import {backgroundGradients,type BackgroundGradient} from "../lib/backgrounds.ts";
-export type Person = {id:string; name:string; username:string; avatar?:boolean; role:string; state?:string; status:string};
+export type Person = {id:string; name:string; username:string; avatar?:boolean; role:string; state?:string; status:string; lastOnline?:number};
 export type Channel = {id:string; server:string|null; kind:string; name:string; category:string; description:string; permission:string; position:number; unread:number;allowed?:string[]};
 export type DirectMessage = Channel & {
   kind:"dm";
