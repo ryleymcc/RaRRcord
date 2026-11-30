@@ -4,6 +4,7 @@ import { readFileSync } from "node:fs";
 import { spawn } from "node:child_process";
 import { setTimeout as delay } from "node:timers/promises";
 import { installRealtime } from "./realtime.ts";
+import { diskKey, installUploads, uploadSecret } from "./uploads.ts";
 
 const port = Number(process.env.RARRCORD_PORT ?? 3000);
 const upstreamPort = Number(process.env.RARRCORD_WORKER_PORT ?? 3001);
@@ -26,6 +27,8 @@ const build = readFileSync(
     new URL("../../.release-id", import.meta.url),
   "utf8",
 ).trim();
+const secret = uploadSecret();
+const uploads = installUploads(persisted, upstream, origin, secret);
 const worker = spawn(
   process.execPath,
   [
@@ -46,6 +49,8 @@ const worker = spawn(
     "0",
     "--var",
     "RARRCORD_PUBLIC_ORIGIN:" + origin,
+    "--var",
+    "RARRCORD_UPLOAD_TOKEN:" + secret,
   ],
   { stdio: ["ignore", "inherit", "inherit"], windowsHide: true },
 );
@@ -83,6 +88,7 @@ function shutdown(status: number) {
   stopping = true;
   healthy = false;
   realtime.close();
+  uploads.close();
   server.close(() => {
     if (!workerExit) worker.kill();
   });
@@ -107,8 +113,20 @@ server.on("request", async (request, response) => {
   const match = /^\/api\/ra\/(realtime(?:-access)?)(?:\/|$)/.test(url.pathname);
   // The loopback Worker is private. Block the internal read routes, including
   // paths that normalize on the receiving side.
-  if (match || (url.pathname === "/ws" && request.method !== "GET")) {
+  if (
+    match ||
+    url.pathname === "/api/ra/upload-internal" ||
+    (url.pathname === "/ws" && request.method !== "GET")
+  ) {
     response.writeHead(404).end();
+    return;
+  }
+  if (url.pathname.startsWith("/api/ra/upload/")) {
+    await uploads.request(
+      request,
+      response,
+      url.pathname.slice("/api/ra/upload/".length),
+    );
     return;
   }
   if (url.pathname === "/ws") {
@@ -147,14 +165,27 @@ server.on("request", async (request, response) => {
     }
   }
   const finish = guarded ? realtime.beginWrite(path) : () => {};
+  const forwardedHeaders: Record<string, string | string[] | undefined> = {
+    ...request.headers,
+    connection: "keep-alive",
+  };
+  delete forwardedHeaders["x-rarrcord-upload-token"];
+  delete forwardedHeaders["x-rarrcord-upload-media"];
+  const fileKey = url.searchParams.get("key") ?? "";
+  if (path === "attachment" && diskKey.test(fileKey)) {
+    const media = uploads.media(fileKey);
+    if (media)
+      Object.assign(forwardedHeaders, { "x-rarrcord-upload-media": media });
+  }
   const forward = proxyRequest(
     upstream + url.pathname + url.search,
     {
       method: request.method,
-      headers: { ...request.headers, connection: "keep-alive" },
+      headers: forwardedHeaders,
     },
     (result) => {
       const headers = { ...result.headers };
+      const diskFile = headers["x-rarrcord-upload-file"];
       if (request.method === "POST" && (result.statusCode ?? 500) < 400) {
         realtime.committed(
           path,
@@ -173,6 +204,15 @@ server.on("request", async (request, response) => {
       if (path === "healthz") {
         headers["x-rarrcord-release"] = build;
         if (commit) headers["x-rarrcord-commit"] = commit;
+      }
+      if (
+        path === "attachment" &&
+        result.statusCode === 200 &&
+        diskFile === fileKey
+      ) {
+        result.resume();
+        void uploads.download(request, response, fileKey, headers);
+        return;
       }
       response.writeHead(result.statusCode ?? 502, headers);
       result.on("error", (error) => response.destroy(error));
@@ -202,6 +242,7 @@ for (let attempt = 0; !stopping && attempt < 90; attempt++) {
   }).catch(() => null);
   if (response?.ok) {
     healthy = true;
+    void uploads.cleanup();
     await response.body?.cancel();
     console.info(
       JSON.stringify({

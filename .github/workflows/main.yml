@@ -36,6 +36,10 @@ jobs:
       - run: npm run lint
       - run: npm run typecheck
       - run: npm test
+      - name: Verify upload and download beyond 1 GiB
+        run: node --experimental-transform-types --test --test-name-pattern=1073741841 tests/uploads.test.mjs
+        env:
+          RARRCORD_LARGE_UPLOAD_TEST: "1"
 
   build:
     name: Production build
@@ -86,6 +90,9 @@ jobs:
       - name: Run a 10-client benchmark
         if: ${{ !cancelled() }}
         run: npm run benchmark:realtime -- --clients=10 --rounds=8 --p95=10000 --output=test-results/benchmark
+      - name: Benchmark attachment upload configurations
+        if: ${{ github.event_name == 'workflow_dispatch' }}
+        run: node scripts/upload-benchmark.mjs > test-results/upload-benchmark.jsonl
       - name: Assemble plain-data report
         if: ${{ always() }}
         run: node scripts/realtime-ci-summary.mjs

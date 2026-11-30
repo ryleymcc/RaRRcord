@@ -94,6 +94,21 @@ async function route(request:Request, env:Cloudflare.Env):Promise<Response> {
   const write=request.method==="POST";
   if (!write && request.method!=="GET") deny(405,"Method unsupported.");
   if (write && request.headers.get("origin")!==(env.RARRCORD_AUTH==="local" ? localOrigin(env) : url.origin)) deny(403,"This request must come from RaRRcord.");
+  const internalUpload=path==="upload-internal";
+  const uploadToken=(env as Cloudflare.Env & {RARRCORD_UPLOAD_TOKEN?:string}).RARRCORD_UPLOAD_TOKEN;
+  if(internalUpload && (!write || !uploadToken || request.headers.get("x-rarrcord-upload-token")!==uploadToken))
+    deny(404,"Unknown operation.");
+  if(internalUpload && !request.headers.get("cookie")){
+    const {action,keys}=await request.json<{action:string;keys:string[]}>();
+    if(action!=="references" || !Array.isArray(keys) || keys.length>100 ||
+      keys.some(key=>typeof key!=="string" || !/^da770001[a-f0-9]{56}$/.test(key)))deny(400,"Invalid upload keys.");
+    if(!env.DB)deny(503,"Database binding unavailable.");
+    const listed=await env.DB.prepare(`WITH keys AS (SELECT value AS key FROM json_each(?))
+      SELECT k.key FROM keys k WHERE EXISTS (SELECT 1 FROM messages m WHERE m.attachment=k.key AND m.deleted=0)
+      OR EXISTS (SELECT 1 FROM staged_attachments s WHERE s.key=k.key AND s.expires>?)`)
+      .bind(JSON.stringify(keys),now).all<{key:string}>();
+    return json(listed.results.map(row=>row.key));
+  }
   // Set only by worker/identity.ts after it verifies the sign-in.
   const id=request.headers.get(ID_HEADER);
   const email=request.headers.get(EMAIL_HEADER);
@@ -223,6 +238,48 @@ async function route(request:Request, env:Cloudflare.Env):Promise<Response> {
     const row=await one<{hits:number}>("INSERT INTO rate(uid,bucket,minute,hits) VALUES(?,?,?,1) ON CONFLICT(uid,bucket) DO UPDATE SET hits=CASE WHEN minute=excluded.minute THEN hits+1 ELSE 1 END, minute=excluded.minute RETURNING hits",id,bucket,minute);
     if (!row || row.hits>limit) deny(429,"Please slow down.");
   };
+  if(internalUpload){
+    if(body.action==="admin" && !admin)deny(403,"Administrator access required.");
+    if(body.action==="admin")return json({id});
+    if(body.owner!==undefined && body.owner!==id)deny(404,"Upload unavailable.");
+    const channel=body.channel===undefined?null:await chan(string(body.channel,64));
+    if(channel)await checkMessageTarget(channel,null);
+    if(body.action==="access")return json({id});
+    if(body.action==="cancel"){
+      const key=string(body.key,64,64);
+      if(!/^da770001[a-f0-9]{56}$/.test(key))deny(400,"Invalid upload key.");
+      const results=await many([
+        sql("DELETE FROM staged_attachments WHERE key=? AND uid=? AND EXISTS (SELECT 1 FROM disk_upload_publications WHERE key=?)",key,id,key),
+        sql("SELECT 1 FROM messages WHERE attachment=? AND deleted=0",key),
+      ]);
+      if(results[1].length)deny(409,"This attachment has already been sent.");
+      return json({ok:true});
+    }
+    if(body.action!=="stage" || !channel)deny(400,"Invalid upload operation.");
+    const key=string(body.key,64,64);
+    if(!/^da770001[a-f0-9]{56}$/.test(key))deny(400,"Invalid upload key.");
+    if(typeof body.name!=="string" || body.name.length>512)deny(400,"Invalid filename.");
+    let name=body.name.replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}\/\\]/gu,"").slice(0,180).toWellFormed()||"attachment";
+    if(body.media==="image/gif" && !/\.gif$/i.test(name))name=name.slice(0,176)+".gif";
+    const results=await many([
+      sql(`INSERT INTO staged_attachments(key,uid,channel,filename,expires)
+        SELECT ?,?,?,?,? WHERE NOT EXISTS (SELECT 1 FROM disk_upload_publications WHERE key=?)
+        AND NOT EXISTS (SELECT 1 FROM messages WHERE attachment=?)
+        AND NOT EXISTS (SELECT 1 FROM staged_attachments WHERE key=?)
+        AND (SELECT COUNT(*) FROM staged_attachments WHERE uid=? AND expires>?)<32
+        RETURNING key`,key,id,channel.id,name,now+day,key,key,key,id,now),
+      sql("INSERT OR IGNORE INTO disk_upload_publications(key) SELECT ? WHERE changes()>0",key),
+      sql(`SELECT 1 FROM disk_upload_publications WHERE key=? AND (
+        EXISTS (SELECT 1 FROM staged_attachments WHERE key=? AND uid=? AND channel=? AND expires>?)
+        OR EXISTS (SELECT 1 FROM messages WHERE attachment=? AND uid=? AND channel=? AND deleted=0))`,
+        key,key,id,channel.id,now,key,id,channel.id),
+    ]);
+    if(!results[2].length){
+      if(await one("SELECT 1 FROM disk_upload_publications WHERE key=?",key))deny(410,"This attachment is no longer available.");
+      deny(429,"Finish sending pending attachments before uploading more.");
+    }
+    return json({attachment:key});
+  }
   const changed=(channel:string, mid:number, kind="message.updated")=>sql("INSERT INTO events(channel,mid,time,kind) VALUES(?,?,?,?)",channel,mid,now,kind);
   // The music bot's queue for a voice room, moved on past any songs that have finished.
   const loadMusic=async (room:string)=>{
@@ -548,6 +605,15 @@ async function route(request:Request, env:Cloudflare.Env):Promise<Response> {
     const download=q.has("download");
     // Use a separate URL because older attachment responses may still be cached as downloads.
     const video=path==="attachment" && q.get("play")==="1" && !download ? videoContentType(filename) : undefined;
+    if(path==="attachment" && uploadToken && /^da770001[a-f0-9]{56}$/.test(key)
+      && await one("SELECT 1 FROM disk_upload_publications WHERE key=?",key)){
+      const stored=request.headers.get("x-rarrcord-upload-media");
+      const media=stored && ["image/png","image/jpeg","image/gif","image/webp"].includes(stored)
+        ? stored : video??"application/octet-stream";
+      return new Response(null,{headers:{...caching,"content-type":media,"x-rarrcord-upload-file":key,
+        "content-disposition":(!download && (media.startsWith("image/") || media===video)?"inline":"attachment")+"; filename*=UTF-8''"+encodeURIComponent(filename),
+        "content-security-policy":"default-src 'none'; sandbox"}});
+    }
     const ifRange=request.headers.get("if-range");
     const range=video && (!ifRange || ifRange===etag) ? /^bytes=(\d*)-(\d*)$/i.exec(request.headers.get("range")??"") : null;
     let partial:Record<string,string>|undefined;
@@ -611,6 +677,7 @@ async function route(request:Request, env:Cloudflare.Env):Promise<Response> {
   }
   if (!write) deny(404,"Unknown operation.");
   if (path==="upload" || path==="avatar" || path==="servericon" || path==="serverbackground" || path==="applogo") {
+    if(path==="upload" && uploadToken)deny(410,"Refresh RaRRcord to upload files.");
     // Server pictures and backgrounds are both per-server images that only administrators may change.
     const serverImage=path==="servericon" || path==="serverbackground";
     if ((serverImage || path==="applogo") && !admin) deny(403,"Administrator access required.");
