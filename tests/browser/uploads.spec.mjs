@@ -106,6 +106,45 @@ test("refresh resumes missing chunks, retries both a lost request and 429, and h
     await expect(page.getByRole("link", { name: "blocked.txt" })).toHaveCount(
       0,
     );
+    await page
+      .getByRole("button", { name: "Remove blocked.txt", exact: true })
+      .click();
+    await expect(page.getByText("blocked.txt", { exact: true })).toHaveCount(0);
+    expect((await fixture.as("admin", "upload/admin")).json.incomplete).toBe(0);
+
+    await page.unroute(chunkRoute);
+    const inflight = new Set();
+    let release = () => {};
+    const gate = new Promise((resolve) => {
+      release = resolve;
+    });
+    await page.route(chunkRoute, async (route) => {
+      inflight.add(route.request().url().split("/").at(-3));
+      await gate;
+      await route.continue();
+    });
+    try {
+      await page
+        .locator("input[type=file][multiple]")
+        .setInputFiles(
+          ["first.txt", "second.txt", "queued.txt"].map((name) => ({
+            name,
+            mimeType: "text/plain",
+            buffer: Buffer.from(name),
+          })),
+        );
+      await page.getByRole("button", { name: "Send message" }).click();
+      await expect.poll(() => inflight.size).toBe(2);
+      await page
+        .getByRole("button", { name: "Remove queued.txt", exact: true })
+        .click();
+    } finally {
+      release();
+    }
+    await expect(page.getByRole("link", { name: "first.txt" })).toBeVisible();
+    await expect(page.getByRole("link", { name: "second.txt" })).toBeVisible();
+    await expect(page.getByText("queued.txt", { exact: true })).toHaveCount(0);
+    expect(inflight.size).toBe(2);
   } finally {
     await context.close();
     await fixture.close();
@@ -149,6 +188,7 @@ test("chat acknowledgements and WebRTC frames continue during a large attachment
         );
         if (username === "alice")
           await context.addInitScript(() => {
+            if (!navigator.mediaDevices) return;
             Object.defineProperty(navigator.mediaDevices, "getDisplayMedia", {
               value: async () => {
                 const canvas = document.createElement("canvas");
@@ -167,16 +207,12 @@ test("chat acknowledgements and WebRTC frames continue during a large attachment
             });
           });
         const page = await context.newPage();
+        page.setDefaultTimeout(12000);
         await page.goto(fixture.base);
         await expect(
           page.locator('.connection-status[data-state="Connected"]'),
         ).toBeVisible();
         await page.getByRole("button", { name: /^Gaming/ }).click();
-        const join = page.getByRole("button", {
-          name: "Join Voice",
-          exact: true,
-        });
-        if (await join.isVisible()) await join.click();
         await expect(
           page.locator('.stage .call-button[aria-label="Mute microphone"]'),
         ).toBeVisible();

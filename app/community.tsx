@@ -534,6 +534,7 @@ export default function Community({localAuth=false}:{localAuth?:boolean}={}){
   const [staged,setStaged]=useState<{channel:string;file:File;key:string}[]>([]);
   const [progress,setProgress]=useState<Record<string,UploadProgress>>({});
   const transfers=useRef(new Map<string,ReturnType<typeof attachmentTransfer>>());
+  const skippedTransfers=useRef(new Set<string>());
   const [resumeNames,setResumeNames]=useState<string[]>([]);
   const [dragging,setDragging]=useState(false);
   const [unreadFrom,setUnreadFrom]=useState<{channel:string;id:number}|null>(null);
@@ -1320,6 +1321,7 @@ export default function Community({localAuth=false}:{localAuth?:boolean}={}){
           const batch=files.slice(offset,offset+limit).map((item,index)=>{
             const turn=previous;
             const task=(async()=>{
+              if(skippedTransfers.current.delete(item.key))return;
               const replyId=reply&&!text&&offset+index===0?reply.id:undefined;
               try{
                 await commitFile({file:item.file,text:"",replyId,itemKey:item.key,chunked:!!config,previous:turn});
@@ -1355,7 +1357,7 @@ export default function Community({localAuth=false}:{localAuth?:boolean}={}){
       if(attachmentSend&&draft)setDrafts(previous=>({...previous,[chatId]:[draft,previous[chatId]].filter(Boolean).join("\n")}));
       if(!(e instanceof DOMException && e.name==="AbortError"))report((e as Error).message);
     }
-    finally{setProgress({});setSending(false);}
+    finally{skippedTransfers.current.clear();setProgress({});setSending(false);}
   }
   function stageFiles(list:File[]){
     if(edit){report("Finish editing before attaching files.");return;}
@@ -1747,7 +1749,10 @@ export default function Community({localAuth=false}:{localAuth?:boolean}={}){
                 transfers.current.delete(item.key);
                 setStaged(list=>list.filter(s=>s.key!==item.key));
               },error=>report(error.message));
-              else if(!sending)setStaged(list=>list.filter(s=>s.key!==item.key));
+              else if(!progress[item.key]){
+                if(sending)skippedTransfers.current.add(item.key);
+                setStaged(list=>list.filter(s=>s.key!==item.key));
+              }
             }}/>)}</ul>}
           {gif&&progress.gif&&<ul className="staged"><StagedFile file={gif} progress={progress.gif}
             toggle={progress.gif.controllable?()=>{const job=transfers.current.get("gif");if(progress.gif?.state==="paused")job?.resume();else job?.pause();}:undefined}
@@ -1842,7 +1847,7 @@ function StagedFile({file,progress,remove,toggle}:{file:File;progress?:UploadPro
         :{uploading:"Uploading",paused:"Paused",retrying:"Retrying",reconnecting:"Reconnecting",verifying:"Verifying",complete:"Uploaded"}[progress.state]}</small>}
     </span>
     {toggle&&progress&&progress.state!=="complete"&&progress.state!=="verifying"&&<button type="button" onClick={toggle}>{progress.state==="paused"?"Resume":"Pause"}</button>}
-    {progress?.state!=="complete"&&<IconButton label={(progress?"Cancel ":"Remove ")+file.name} onClick={remove}><X size={15}/></IconButton>}
+    {(!progress||progress.controllable&&progress.state!=="complete")&&<IconButton label={(progress?"Cancel ":"Remove ")+file.name} onClick={remove}><X size={15}/></IconButton>}
     {progress&&<progress max={1} value={progress.fraction} aria-label={"Uploading "+file.name}/>}
   </li>;
 }

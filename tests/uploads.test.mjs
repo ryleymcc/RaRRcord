@@ -212,6 +212,16 @@ test("resume after restart, parallel and out-of-order chunks, checksums and fina
   assert.equal(status.receivedBytes, MiB + 4);
   assert.deepEqual(Object.keys(status.hashes), ["0", "2"]);
   assert.equal((await h.put(id, 1, second)).status, 200);
+  const handle = await open(join(h.folder, id + ".part"), "r+");
+  try {
+    await handle.write(Buffer.from([0]), 0, 1, MiB);
+  } finally {
+    await handle.close();
+  }
+  assert.equal((await h.complete(id)).status, 422);
+  const rejected = await (await h.request(id + "/status")).json();
+  assert.deepEqual(Object.keys(rejected.hashes), ["0", "2"]);
+  assert.equal((await h.put(id, 1, second)).status, 200);
   const results = await Promise.all([h.complete(id), h.complete(id)]);
   assert.deepEqual(
     await Promise.all(results.map((response) => response.json())),
