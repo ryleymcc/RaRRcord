@@ -23,6 +23,10 @@ Self-hosting steps:
 
 User ids are `cf:<Access user id>`, so accounts created on Sites don't carry over. Members sign up again and the owner approves them.
 
+## RaRRcord bot
+
+Run a dedicated @rarrbot account on your computer with Google AI Studio or local Ollama. See [bot setup](docs/rarrbot.md).
+
 ## Prerequisites
 
 - Node.js `>=22.13.0`
