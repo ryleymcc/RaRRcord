@@ -124,15 +124,13 @@ test("refresh resumes missing chunks, retries both a lost request and 429, and h
       await route.continue();
     });
     try {
-      await page
-        .locator("input[type=file][multiple]")
-        .setInputFiles(
-          ["first.txt", "second.txt", "queued.txt"].map((name) => ({
-            name,
-            mimeType: "text/plain",
-            buffer: Buffer.from(name),
-          })),
-        );
+      await page.locator("input[type=file][multiple]").setInputFiles(
+        ["first.txt", "second.txt", "queued.txt"].map((name) => ({
+          name,
+          mimeType: "text/plain",
+          buffer: Buffer.from(name),
+        })),
+      );
       await page.getByRole("button", { name: "Send message" }).click();
       await expect.poll(() => inflight.size).toBe(2);
       await page
