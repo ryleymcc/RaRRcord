@@ -26,16 +26,33 @@ test("pasted links recognize multiple messages and preserve the surrounding text
   ]);
 });
 
-test("other URLs stay as text even when they resemble a RaRRcord message link",()=>{
+test("web URLs remain external even when they resemble a RaRRcord message link",()=>{
   for(const text of [
     "https://elsewhere.test/#chat/general/42",
     "http://chat.example.test/#chat/general/42",
-    "https://chat.example.test@elsewhere.test/#chat/general/42",
-    "https://elsewhere.test@chat.example.test/#chat/general/42",
     origin+"/other/#chat/general/42",
     origin+"/?unrelated=1#chat/general/42",
     origin+"/?message=general%2F42&message=general%2F81",
     origin+"/#chat/general/42/extra",
     origin+"/#chat/general/42more",
+  ])assert.deepEqual(splitMessageLinks(text,origin),[{text,url:new URL(text)}]);
+});
+
+test("web links preserve balanced brackets, query strings, and surrounding punctuation",()=>{
+  const article="https://en.example/wiki/Article_(topic)?a=1&b=2#section";
+  const second="http://localhost:8080/";
+  assert.deepEqual(splitMessageLinks(`See (${article}), then ${second}!`,origin),[
+    {text:"See ("}, {text:article,url:new URL(article)},
+    {text:"), then "}, {text:second,url:new URL(second)}, {text:"!"},
+  ]);
+});
+
+test("unsafe or malformed URLs stay as text",()=>{
+  for(const text of [
+    "javascript:alert(1)",
+    "https://chat.example.test@elsewhere.test/#chat/general/42",
+    "https://elsewhere.test:secret@chat.example.test/#chat/general/42",
+    "https://[bad]",
+    String.raw`https://example.test\misleading`,
   ])assert.deepEqual(splitMessageLinks(text,origin),[{text}]);
 });
