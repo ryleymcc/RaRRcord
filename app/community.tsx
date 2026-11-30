@@ -11,7 +11,7 @@ import { useMedia } from "./use-media";
 import { useBestFit } from "./fit-grid";
 import QuickSwitcher from "./quick-switcher";
 import ModerateMember, { timeLeft } from "./moderate-member";
-import { isImage, typingText, uploadWithProgress } from "./upload";
+import { attachmentTransfer, attachmentUploadConfig, isImage, pendingUploads, typingText, uploadWithProgress, type UploadProgress } from "./upload";
 import { videoContentType } from "../lib/video-attachments";
 import { cleanAnnouncements, joinAnnouncement, playChatPing, playVoiceCue, prepareChatPing, speakAnnouncement } from "./voice-sounds";
 import { canBoost, route, setGain, type Route, loadScreenPreview, loadVolumes, maxVolume, saveScreenPreview, setVolume, streamVolumeKey } from "./user-volume";
@@ -532,7 +532,10 @@ export default function Community({localAuth=false}:{localAuth?:boolean}={}){
   const [mentionRoster,setMentionRoster]=useState<{channel:string;people:MentionPerson[]}>();
   const [gifDraft,setGifDraft]=useState<{channel:string;file:File}|null>(null);
   const [staged,setStaged]=useState<{channel:string;file:File;key:string}[]>([]);
-  const [progress,setProgress]=useState<{name:string;fraction:number}|null>(null);
+  const [progress,setProgress]=useState<Record<string,UploadProgress>>({});
+  const transfers=useRef(new Map<string,ReturnType<typeof attachmentTransfer>>());
+  const skippedTransfers=useRef(new Set<string>());
+  const [resumeNames,setResumeNames]=useState<string[]>([]);
   const [dragging,setDragging]=useState(false);
   const [unreadFrom,setUnreadFrom]=useState<{channel:string;id:number}|null>(null);
   const [sending,setSending]=useState(false);
@@ -643,6 +646,10 @@ export default function Community({localAuth=false}:{localAuth?:boolean}={}){
   const viewingHistory=jumpHistory?.channel===chatId?jumpHistory:undefined;
   const gif=gifDraft?.channel===chatId?gifDraft.file:null;
   const files=staged.filter(s=>s.channel===chatId);
+  useEffect(()=>{
+    // eslint-disable-next-line react-hooks/set-state-in-effect -- Read browser storage after hydration and after sending.
+    setResumeNames(person?pendingUploads(person.id,chatId):[]);
+  },[person?.id,chatId,sending]);
   const setDraft=(text:string)=>setDrafts(previous=>({...previous,[chatId]:text}));
   const prefs={...defaults,...accountPreferences(space?.prefs??{}),...(mediaDevices?.userId===personId&&mediaDevices?.devices)};
   const pingSounds=!!space&&prefs.pingSounds!==false;
@@ -1232,16 +1239,36 @@ export default function Community({localAuth=false}:{localAuth?:boolean}={}){
       report((error as Error).message);
     });
   }
-  async function commitFile(data:FormData,file:File,text:string,replyId:number|undefined,withProgress:boolean){
+  async function commitFile({file,text,replyId,itemKey,chunked,gif,previous}:{
+    file:File;text:string;replyId?:number;itemKey:string;chunked:boolean;gif?:boolean;previous?:Promise<void>;
+  }){
+    const update=(next:UploadProgress)=>setProgress(all=>({...all,[itemKey]:next}));
+    const legacyProgress=(fraction:number)=>update({fraction:Math.min(.99,fraction),bytes:0,total:file.size,speed:0,state:"uploading"});
+    if(chunked && person){
+      const job=attachmentTransfer(person.id,chatId,file,update);
+      transfers.current.set(itemKey,job);
+      const staged=await job.start();
+      await previous;
+      const message={channel:chatId,text,reply:replyId,clientMessageId:staged.id,attachment:staged.attachment};
+      if(realtime)await socket.request("message.create",message,{retry:true});
+      else await request("message",{...message,action:"send"});
+      job.consumed();
+      transfers.current.delete(itemKey);
+      return;
+    }
+    const data=new FormData();
+    data.set("channel",chatId);data.set("file",file);
+    if(replyId)data.set("reply",String(replyId));
+    if(gif){data.set("gif","1");data.set("text",text);}
     if(!realtime){
-      if(withProgress)await uploadWithProgress(data,fraction=>setProgress({name:file.name,fraction}));
+      if(!gif)await uploadWithProgress(data,legacyProgress);
       else await request("upload",data);
       return;
     }
     let staged=transferredFiles.current.get(file);
     if(!staged){
       data.set("stage","1");
-      const result=withProgress?await uploadWithProgress(data,fraction=>setProgress({name:file.name,fraction}))
+      const result=!gif?await uploadWithProgress(data,legacyProgress)
         :await request<{attachment?:string}>("upload",data);
       if(!result.attachment)throw new Error("RaRRcord did not confirm the upload.");
       staged={attachment:result.attachment,id:crypto.randomUUID()};
@@ -1256,8 +1283,8 @@ export default function Community({localAuth=false}:{localAuth?:boolean}={}){
   async function send(event:FormEvent){
     event.preventDefault();
     const text=draft.trim();
-    if((!text&&!gif&&!files.length)||!chatChannel||sending)return;
-    if(!edit&&!gif&&!files.length&&person){
+    if(!chatChannel || (sending ? !text || !!edit : !text&&!gif&&!files.length))return;
+    if(!edit&&(sending||!gif&&!files.length)&&person){
       if(outbox.length>=64){report("Finish or dismiss pending messages before sending more.");return;}
       // Plain text: clear the box and show the message straight away; requests go out in order behind the scenes.
       const channel=chatId,replyTo=reply?.id;
@@ -1280,45 +1307,71 @@ export default function Community({localAuth=false}:{localAuth?:boolean}={}){
       return;
     }
     setSending(true);
+    const attachmentSend=!edit&&(!!gif||files.length>0);
+    if(attachmentSend){
+      setDrafts(previous=>previous[chatId]===draft?{...previous,[chatId]:""}:previous);
+      setReply(null);
+    }
     try{
       if(files.length&&!edit){
-        // Files go first, each with a progress bar, then the text as its own message.
-        for(const [index,item] of files.entries()){
-          const data=new FormData();data.set("channel",chatId);data.set("file",item.file);
-          if(reply&&!text&&index===0){
-            data.set("reply",String(reply.id));
-          }
-          setProgress({name:item.file.name,fraction:0});
-          await commitFile(data,item.file,"",reply&&!text&&index===0?reply.id:undefined,true);
-          setStaged(list=>list.filter(s=>s.key!==item.key));
+        const config=await attachmentUploadConfig();
+        const limit=config?.files??1;
+        for(let offset=0;offset<files.length;offset+=limit){
+          let previous=Promise.resolve();
+          const batch=files.slice(offset,offset+limit).map((item,index)=>{
+            const turn=previous;
+            const task=(async()=>{
+              if(skippedTransfers.current.delete(item.key))return;
+              const replyId=reply&&!text&&offset+index===0?reply.id:undefined;
+              try{
+                await commitFile({file:item.file,text:"",replyId,itemKey:item.key,chunked:!!config,previous:turn});
+                setStaged(list=>list.filter(s=>s.key!==item.key));
+              }catch(error){
+                if(!(error instanceof DOMException && error.name==="AbortError"))throw error;
+              }finally{
+                setProgress(previous=>{const next={...previous};delete next[item.key];return next;});
+              }
+            })();
+            previous=task.then(()=>{},()=>{});
+            return task;
+          });
+          const results=await Promise.allSettled(batch);
+          const rejected=results.find(result=>result.status==="rejected");
+          if(rejected?.status==="rejected")throw rejected.reason;
         }
-        setProgress(null);
         if(text)await sendText(chatId,text,reply?.id);
       }else if(gif&&!edit){
-        const data=new FormData();
-        data.set("channel",chatId);data.set("file",gif);data.set("gif","1");data.set("text",text);
-        if(reply)data.set("reply",String(reply.id));
-        await commitFile(data,gif,text,reply?.id,false);
+        await commitFile({file:gif,text,replyId:reply?.id,itemKey:"gif",gif:true,chunked:!!await attachmentUploadConfig()});
         setGifDraft(previous=>previous?.file===gif?null:previous);
       }else if(edit){
         if(realtime)await socket.request("message.update",{channel:chatId,id:edit.id,text});
         else await request("message",{channel:chatId,text,action:"edit",id:edit.id});
       }else await sendText(chatId,text,reply?.id);
-      setDrafts(previous=>previous[chatId]===draft?{...previous,[chatId]:""}:previous);
+      if(!attachmentSend)setDrafts(previous=>previous[chatId]===draft?{...previous,[chatId]:""}:previous);
       pollNow.current();
       if(feed.current?.dataset.channel===chatId){
-        closeJumpHistory();setEdit(null);setReply(null);draftInput.current?.focus();
+        closeJumpHistory();setEdit(null);if(!attachmentSend)setReply(null);draftInput.current?.focus();
         if(find||pinned){setFind("");setPinned(false);}
       }
-    }catch(e){setProgress(null);report((e as Error).message);}
-    finally{setSending(false);}
+    }catch(e){
+      if(attachmentSend&&draft)setDrafts(previous=>({...previous,[chatId]:[draft,previous[chatId]].filter(Boolean).join("\n")}));
+      if(!(e instanceof DOMException && e.name==="AbortError"))report((e as Error).message);
+    }
+    finally{skippedTransfers.current.clear();setProgress({});setSending(false);}
   }
   function stageFiles(list:File[]){
     if(edit){report("Finish editing before attaching files.");return;}
     const gifs=list.filter(f=>f.type==="image/gif"||/\.gif$/i.test(f.name));
     const rest=list.filter(f=>!gifs.includes(f));
     if(gifs[0]&&!rest.length&&list.length===1){selectGif(gifs[0]);return;}
-    setStaged(previous=>[...previous,...list.map(file=>({channel:chatId,file,key:file.name+file.size+Math.random()}))].slice(-10));
+    setStaged(previous=>{
+      const next=[...previous];
+      for(const file of list){
+        if(next.some(item=>item.channel===chatId && item.file.name===file.name && item.file.size===file.size && item.file.lastModified===file.lastModified))continue;
+        if(next.length<10)next.push({channel:chatId,file,key:crypto.randomUUID()});
+      }
+      return next;
+    });
     draftInput.current?.focus();
   }
   async function action(kind:string,m:Message,extra:{emoji?:string;remove?:boolean;reason?:string}={}){
@@ -1683,8 +1736,28 @@ export default function Community({localAuth=false}:{localAuth?:boolean}={}){
             <button autoFocus type="button" className="primary" onClick={()=>gifUpload.current?.click()}>Choose GIF</button>
           </div>}
           {(edit||reply)&&<div className="compose-state">{edit?"Editing message":"Replying to "+reply?.name}<IconButton label="Cancel" onClick={()=>{if(edit)setDraft("");setReply(null);setEdit(null);}}><X size={14}/></IconButton></div>}
-          {gif&&!edit&&<GifPreview file={gif} remove={()=>setGifDraft(null)}/>}
-          {files.length>0&&!edit&&<ul className="staged" aria-label="Files to send">{files.map(item=><StagedFile key={item.key} file={item.file} uploading={progress?.name===item.file.name?progress.fraction:undefined} remove={()=>setStaged(list=>list.filter(s=>s.key!==item.key))}/>)}</ul>}
+          {gif&&!edit&&!progress.gif&&<GifPreview file={gif} remove={()=>{
+            const job=transfers.current.get("gif");
+            if(job)void job.cancel().then(()=>{transfers.current.delete("gif");setGifDraft(null);},error=>report(error.message));
+            else if(!sending)setGifDraft(null);
+          }}/> }
+          {resumeNames.length>0&&!sending&&<p>Reselect to resume {resumeNames.join(", ")}.</p>}
+          {files.length>0&&!edit&&<ul className="staged" aria-label="Files to send">{files.map(item=><StagedFile key={item.key} file={item.file} progress={progress[item.key]}
+            toggle={progress[item.key]?.controllable?()=>{const job=transfers.current.get(item.key);if(progress[item.key]?.state==="paused")job?.resume();else job?.pause();}:undefined}
+            remove={()=>{const job=transfers.current.get(item.key);
+              if(job)void job.cancel().then(()=>{
+                transfers.current.delete(item.key);
+                setStaged(list=>list.filter(s=>s.key!==item.key));
+              },error=>report(error.message));
+              else if(!progress[item.key]){
+                if(sending)skippedTransfers.current.add(item.key);
+                setStaged(list=>list.filter(s=>s.key!==item.key));
+              }
+            }}/>)}</ul>}
+          {gif&&progress.gif&&<ul className="staged"><StagedFile file={gif} progress={progress.gif}
+            toggle={progress.gif.controllable?()=>{const job=transfers.current.get("gif");if(progress.gif?.state==="paused")job?.resume();else job?.pause();}:undefined}
+            remove={()=>void transfers.current.get("gif")?.cancel().then(()=>{transfers.current.delete("gif");setGifDraft(null);},error=>report(error.message))}/></ul>}
+
           <form className="compose" onSubmit={send}>
             <input ref={upload} hidden multiple type="file" onChange={e=>{
               const list=Array.from(e.currentTarget.files??[]);e.currentTarget.value="";if(list.length)stageFiles(list);
@@ -1710,7 +1783,7 @@ export default function Community({localAuth=false}:{localAuth?:boolean}={}){
             }}/>
             <IconButton label="Insert emoji" active={picker==="emoji"} onClick={()=>setPicker(picker==="emoji"?null:"emoji")}><Smile size={20}/></IconButton>
             <button type="button" className={"icon-button gif-button"+(picker==="gif"?" active":"")} aria-label="Add GIF" aria-expanded={picker==="gif"} disabled={!!edit} onClick={()=>setPicker(picker==="gif"?null:"gif")}>GIF</button>
-            <button className="send" aria-label="Send message" disabled={sending||(!draft.trim()&&((!gif&&!files.length)||!!edit))}><Send size={17}/></button>
+            <button className="send" aria-label="Send message" disabled={sending?(!draft.trim()||!!edit):(!draft.trim()&&((!gif&&!files.length)||!!edit))}><Send size={17}/></button>
           </form>
           <div className="typing" aria-live="polite">{typing.length>0&&<><span className="typing-dots" aria-hidden="true"><i/><i/><i/></span>{typingText(typing)}…</>}</div>
         </div>}
@@ -1764,13 +1837,18 @@ function GifPreview({file,remove}:{file:File;remove:()=>void}){
   },[file]);
   return <div className="gif-preview">{url&&<img src={url} alt="GIF preview"/>}<span>{file.name}</span><IconButton label="Remove GIF" onClick={remove}><X size={16}/></IconButton></div>;
 }
-function StagedFile({file,uploading,remove}:{file:File;uploading?:number;remove:()=>void}){
+function StagedFile({file,progress,remove,toggle}:{file:File;progress?:UploadProgress;remove:()=>void;toggle?:()=>void}){
   const size=file.size<1048576?Math.max(1,Math.round(file.size/1024))+" KB":(file.size/1048576).toFixed(1)+" MB";
   return <li className="staged-file">
     {isImage(file.name)?<img alt="" ref={img=>{if(!img)return;const preview=URL.createObjectURL(file);img.src=preview;return ()=>URL.revokeObjectURL(preview);}}/>:<span className="file-icon"><FileText size={22}/></span>}
-    <span><b>{file.name}</b><small>{uploading===undefined?size:"Uploading "+Math.round(uploading*100)+"%"}</small></span>
-    {uploading===undefined?<IconButton label={"Remove "+file.name} onClick={remove}><X size={15}/></IconButton>:null}
-    {uploading!==undefined&&<progress max={1} value={uploading} aria-label={"Uploading "+file.name}/>}
+    <span><b>{file.name}</b><small>{size}{progress&&" · "+Math.floor(progress.fraction*100)+"% · "+progress.bytes.toLocaleString()+" bytes uploaded"}</small>
+      {progress&&<small>{progress.state==="uploading"&&progress.speed>0
+        ?(progress.speed/1048576).toFixed(1)+" MiB/s · "+Math.ceil((progress.total-progress.bytes)/progress.speed)+" s remaining"
+        :{uploading:"Uploading",paused:"Paused",retrying:"Retrying",reconnecting:"Reconnecting",verifying:"Verifying",complete:"Uploaded"}[progress.state]}</small>}
+    </span>
+    {toggle&&progress&&progress.state!=="complete"&&progress.state!=="verifying"&&<button type="button" onClick={toggle}>{progress.state==="paused"?"Resume":"Pause"}</button>}
+    {(!progress||progress.controllable&&progress.state!=="complete")&&<IconButton label={(progress?"Cancel ":"Remove ")+file.name} onClick={remove}><X size={15}/></IconButton>}
+    {progress&&<progress max={1} value={progress.fraction} aria-label={"Uploading "+file.name}/>}
   </li>;
 }
 function Attachment({message:m}:{message:Message}){

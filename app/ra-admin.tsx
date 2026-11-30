@@ -122,13 +122,68 @@ export default function Admin({space,server,initialTab,initialChannelId,report,r
       {data.streams.map(s=><div key={s.uid} className="admin-row"><span>{s.name}<small>{s.room}{s.cam?" · Camera":""}{s.screen?" · Screen share":""}</small></span><button onClick={()=>void act({action:"disconnect",target:s.uid})}>Disconnect</button></div>)}
       <h3>Audit log</h3>{data.logs.map(log=><div key={log.id} className="admin-row"><div><b>{log.action}</b><small>{log.name} · {new Date(log.time).toLocaleString()}</small><small>{log.detail}</small></div></div>)}
     </div>}
-    {tab==="Settings"&&<AppLogo logo={space.logo??null} act={act} report={report} refresh={async()=>{await Promise.all([update(),refresh()]);}}/>}
+    {tab==="Settings"&&<>
+      <AppLogo logo={space.logo??null} act={act} report={report} refresh={async()=>{await Promise.all([update(),refresh()]);}}/>
+      <UploadSettings report={report}/>
+    </>}
     {tab==="Settings"&&<form className="settings-form" onSubmit={e=>void act({action:"settings",...form(e)})}>
       <label>Community stream bitrate ceiling (Kbps)<input name="bitrate" type="number" min={0} max={4294967} placeholder="No community cap" defaultValue={Number(settings.bitrate)||""}/></label>
       <label>STUN server<input name="stun" placeholder="stun:hostname:3478" defaultValue={settings.stun??""}/></label>
       <p>STUN or a TURN relay can help users on different networks connect. A TURN broker can be configured in Sites using server-only values that issue short-lived credentials.</p><button className="primary">Save settings</button>
     </form>}
   </div>;
+}
+
+const uploadFields=[
+  ["maxBytes","Maximum file size (MiB)",1048576],["chunkSize","Chunk size (MiB)",1048576],
+  ["concurrency","Parallel chunks per file",1],["files","Parallel files per browser",1],["retries","Retries per chunk",1],
+  ["quota","Per-user storage quota (MiB)",1048576],["sessions","Unfinished sessions per user",1],
+  ["expiryHours","Session inactivity limit (hours)",1],["minFree","Minimum free disk space (MiB)",1048576],
+  ["requestsPerMinute","Upload requests per user per minute",1],
+] as const;
+type UploadStats={settings:Record<(typeof uploadFields)[number][0],number>;active:number;incomplete:number;
+  reservedBytes:number;storedBytes:number;availableBytes:number;capacityBytes:number};
+
+function UploadSettings({report}:{report:(message:string)=>void}){
+  const [stats,setStats]=useState<UploadStats>();
+  const [saving,setSaving]=useState(false);
+  async function load(settings?:UploadStats["settings"]){
+    const response=await fetch("/api/ra/upload/admin",settings?{
+      method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify(settings),
+    }:undefined);
+    if(response.status===404)return;
+    const result=await response.json<UploadStats & {error?:string}>();
+    if(!response.ok)throw new Error(result.error??"Could not load upload settings.");
+    setStats(result);
+  }
+  useEffect(()=>{
+    // The statistics are loaded asynchronously from the upload gateway.
+    // eslint-disable-next-line react-hooks/set-state-in-effect
+    void load().catch(error=>report(error.message));
+  },[]); // eslint-disable-line react-hooks/exhaustive-deps
+  const gib=(bytes:number)=>(bytes/1073741824).toFixed(2)+" GiB";
+  async function save(event:FormEvent<HTMLFormElement>){
+    event.preventDefault();
+    const values=new FormData(event.currentTarget);
+    setSaving(true);
+    try{
+      await load(Object.fromEntries(uploadFields.map(([key,,unit])=>[key,Number(values.get(key))*unit])) as UploadStats["settings"]);
+      report("Upload settings saved.");
+    }catch(error){report((error as Error).message);}
+    finally{setSaving(false);}
+  }
+  if(!stats)return null;
+  return <section>
+    <h3>Attachment uploads</h3>
+    <p>{stats.active} active · {stats.incomplete} incomplete · {gib(stats.reservedBytes)} reserved · {gib(stats.storedBytes)} stored</p>
+    <p>{gib(stats.availableBytes)} available of {gib(stats.capacityBytes)}</p>
+    <form key={JSON.stringify(stats.settings)} onSubmit={event=>void save(event)}>
+      {uploadFields.map(([key,label,unit])=><p key={key}><label>{label} <input required name={key} type="number" min={0}
+        step={unit===1?1:"any"} defaultValue={stats.settings[key]/unit}/></label></p>)}
+      <button type="submit" disabled={saving}>Save upload settings</button>
+      <button type="button" disabled={saving} onClick={()=>void load().catch(error=>report(error.message))}>Refresh upload statistics</button>
+    </form>
+  </section>;
 }
 
 // Background for a server's chat area: an uploaded image and/or a colour or gradient, with dimming

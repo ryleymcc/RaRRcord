@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { once } from "node:events";
+import { createHash } from "node:crypto";
 import { createFixture } from "./realtime-fixture.mjs";
 import { SocketClient } from "./realtime-socket.mjs";
 import { MAX_FRAME_BYTES } from "../lib/realtime-protocol.ts";
@@ -386,30 +387,50 @@ test(
     await t.test(
       "validates staged attachment ownership and keeps binary transfers on HTTP",
       async () => {
-        const boundary = "rarrcord-fixture-boundary";
-        const body = Buffer.from(
-          "--" +
-            boundary +
-            '\r\nContent-Disposition: form-data; name="channel"\r\n\r\ngeneral\r\n' +
-            "--" +
-            boundary +
-            '\r\nContent-Disposition: form-data; name="stage"\r\n\r\n1\r\n' +
-            "--" +
-            boundary +
-            '\r\nContent-Disposition: form-data; name="file"; filename="note.txt"\r\n' +
-            "Content-Type: text/plain\r\n\r\nfixture sample\r\n--" +
-            boundary +
-            "--\r\n",
-        );
-        const upload = await fixture.http("/api/ra/upload", {
+        const id =
+          "da770001" + crypto.randomUUID().replaceAll("-", "") + "a".repeat(24);
+        const started = await fixture.as("alice", "upload/init", {
+          id,
+          channel: "general",
+          name: "note.txt",
+          size: 14,
+        });
+        assert.equal(started.status, 201, started.body.toString());
+        const body = Buffer.from("fixture sample");
+        const checksum = createHash("sha256").update(body).digest("hex");
+        const put = await fixture.http("/api/ra/upload/" + id + "/chunks/0", {
           cookies: fixture.cookieJar.get("alice"),
+          method: "PUT",
           input: body,
           headers: {
-            "content-type": "multipart/form-data; boundary=" + boundary,
+            "content-type": "application/octet-stream",
+            "x-chunk-sha256": checksum,
           },
         });
-        assert.equal(upload.status, 200);
+        assert.equal(put.status, 200, put.body.toString());
+        assert.equal(
+          (await fixture.as("bob", "upload/" + id + "/status")).status,
+          404,
+        );
+        assert.equal(
+          (await fixture.as("alice", "upload-internal", { action: "stage" }))
+            .status,
+          404,
+        );
+        let upload;
+        for (let attempt = 0; attempt < 30; attempt++) {
+          upload = await fixture.as("alice", "upload/" + id + "/complete", {});
+          if (upload.status !== 202) break;
+          await new Promise((resolve) => setTimeout(resolve, 100));
+        }
+        assert.equal(upload.status, 200, upload.body.toString());
         const { attachment } = upload.json;
+        const replay = await fixture.as(
+          "alice",
+          "upload/" + id + "/complete",
+          {},
+        );
+        assert.deepEqual(replay.json, { attachment });
         assert.match(attachment, /^[a-f0-9]{64}$/);
         assert.equal(
           (await fixture.as("alice", "attachment?key=" + attachment)).status,
@@ -437,6 +458,15 @@ test(
         );
         assert.equal(downloaded.status, 200);
         assert.equal(downloaded.body.toString(), "fixture sample");
+        const ranged = await fixture.http(
+          "/api/ra/attachment?key=" + attachment,
+          {
+            cookies: fixture.cookieJar.get("bob"),
+            headers: { range: "bytes=8-13" },
+          },
+        );
+        assert.equal(ranged.status, 206);
+        assert.equal(ranged.body.toString(), "sample");
       },
     );
 
@@ -664,6 +694,47 @@ function inboxIfPresent(event, channel) {
     event.payload.directMessages.some((dm) => dm.id === channel)
   );
 }
+
+test(
+  "downloads a legacy R2 attachment through the upgraded gateway",
+  { timeout: 45000 },
+  async (t) => {
+    const fixture = await createFixture({ users: ["admin", "alice", "bob"] });
+    t.after(() => fixture.close());
+    const boundary = "rarrcord-legacy";
+    const old = Buffer.from(
+      "--" +
+        boundary +
+        '\r\nContent-Disposition: form-data; name="file"; filename="old.gif"\r\n' +
+        "Content-Type: image/gif\r\n\r\nGIF89aold\r\n--" +
+        boundary +
+        "--\r\n",
+    );
+    const avatar = await fixture.http("/api/ra/avatar", {
+      cookies: fixture.cookieJar.get("alice"),
+      input: old,
+      headers: {
+        "content-type": "multipart/form-data; boundary=" + boundary,
+      },
+    });
+    assert.equal(avatar.status, 200);
+    const legacy = fixture.dbRun((db) => {
+      const key = db
+        .prepare("SELECT avatar FROM users WHERE id='local:alice'")
+        .get().avatar;
+      db.prepare(
+        "INSERT INTO messages(channel,uid,body,attachment,filename,created) VALUES('general','local:alice','',?,'old.gif',?)",
+      ).run(key, Date.now());
+      return key;
+    });
+    const oldDownload = await fixture.as(
+      "bob",
+      "attachment?key=" + legacy + "&download=1",
+    );
+    assert.equal(oldDownload.status, 200);
+    assert.equal(oldDownload.body.toString(), "GIF89aold");
+  },
+);
 
 test(
   "heartbeat evicts an unresponsive client without affecting another connection",
